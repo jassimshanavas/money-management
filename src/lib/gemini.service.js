@@ -1,4 +1,5 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai';
+import { generateWithFallback, parseJsonReply } from './geminiModels';
 
 // Get API key from environment variable
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
@@ -9,6 +10,52 @@ if (API_KEY) {
   genAI = new GoogleGenerativeAI(API_KEY);
 }
 
+// Asking for JSON with a fixed shape means the reply always parses and the
+// insight types are always ones the screens know.
+const INSIGHTS_SCHEMA = {
+  type: SchemaType.OBJECT,
+  properties: {
+    insights: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          type: { type: SchemaType.STRING, format: 'enum', enum: ['success', 'warning', 'error', 'info'] },
+          category: { type: SchemaType.STRING, description: "Category name or 'Overall'" },
+          message: { type: SchemaType.STRING, description: 'Clear, actionable insight (max 100 characters)' },
+          icon: { type: SchemaType.STRING, description: 'One emoji' },
+          priority: { type: SchemaType.INTEGER, description: '1 (low) to 5 (high)' },
+        },
+        required: ['type', 'category', 'message', 'icon', 'priority'],
+      },
+    },
+  },
+  required: ['insights'],
+};
+
+const SUGGESTIONS_SCHEMA = {
+  type: SchemaType.OBJECT,
+  properties: {
+    suggestions: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          category: { type: SchemaType.STRING },
+          currentBudget: { type: SchemaType.NUMBER },
+          suggestedBudget: { type: SchemaType.NUMBER },
+          reason: { type: SchemaType.STRING },
+          confidence: { type: SchemaType.STRING, format: 'enum', enum: ['high', 'medium', 'low'] },
+        },
+        required: ['category', 'currentBudget', 'suggestedBudget', 'reason', 'confidence'],
+      },
+    },
+  },
+  required: ['suggestions'],
+};
+
+const jsonConfig = (responseSchema) => ({ responseMimeType: 'application/json', responseSchema });
+
 /**
  * Test Gemini API connection and list available models
  */
@@ -18,11 +65,9 @@ export async function testGeminiConnection() {
   }
 
   try {
-    // Try to get model info - this will fail if model doesn't exist
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-pro' });
-    const result = await model.generateContent('Say "OK"');
-    await result.response;
-    return { success: true, model: 'gemini-2.5-pro' };
+    // Fails if none of the models answer for this key
+    const { model } = await generateWithFallback(genAI, 'Say "OK"', { timeoutMs: 15000 });
+    return { success: true, model };
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -45,10 +90,6 @@ export async function generateAIInsightsWithGemini(transactions, budgets, catego
   }
 
   try {
-    // Use gemini-2.5-pro as it's the most stable and widely available model
-    // If this fails, the API key might not have access to Gemini models
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-pro' });
-
     // Prepare financial summary
     const currentMonth = transactions.filter(t => {
       const date = new Date(t.date);
@@ -138,20 +179,16 @@ Focus on:
 
 Be friendly, concise, and actionable. Return ONLY valid JSON, no markdown formatting.`;
 
-    const result = await model.generateContent(prompt);
-    const response = await result.response;
-    const text = response.text();
+    // Tries each model in turn; a short wait each, since the screen shows a spinner meanwhile
+    const { text } = await generateWithFallback(genAI, prompt, {
+      generationConfig: jsonConfig(INSIGHTS_SCHEMA),
+      timeoutMs: 15000,
+    });
+    const parsed = parseJsonReply(text);
 
-    // Parse JSON response (handle markdown code blocks if present)
-    let jsonText = text.trim();
-    if (jsonText.includes('```')) {
-      jsonText = jsonText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-    }
-
-    const parsed = JSON.parse(jsonText);
-    
     // Format insights to match expected structure
-    const insights = parsed.insights
+    const insights = (Array.isArray(parsed.insights) ? parsed.insights : [])
+      .filter((insight) => insight && typeof insight.message === 'string' && insight.message.trim())
       .sort((a, b) => (b.priority || 0) - (a.priority || 0))
       .slice(0, 5)
       .map(insight => {
@@ -194,9 +231,6 @@ export async function generateSmartBudgetSuggestions(transactions, budgets, cate
   }
 
   try {
-    // Use gemini-2.5-pro for budget suggestions (most reliable)
-    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-pro' });
-
     // Analyze last 3 months
     const now = new Date();
     const monthsData = [];
@@ -250,16 +284,12 @@ Return JSON:
 
 Return ONLY valid JSON, no markdown.`;
 
-    const result = await model.generateContent(prompt);
-    const response = await result.response;
-    let text = response.text().trim();
-    
-    if (text.includes('```')) {
-      text = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-    }
-
-    const parsed = JSON.parse(text);
-    return parsed.suggestions || [];
+    const { text } = await generateWithFallback(genAI, prompt, {
+      generationConfig: jsonConfig(SUGGESTIONS_SCHEMA),
+      timeoutMs: 20000,
+    });
+    const parsed = parseJsonReply(text);
+    return Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
   } catch (error) {
     console.error('Error generating budget suggestions:', error);
     return null;

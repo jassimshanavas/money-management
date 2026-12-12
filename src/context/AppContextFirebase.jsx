@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useReducer, useEffect, useCallback, useRef } from 'react';
 import { onAuthChange } from '../lib/firebase.auth';
-import { initializeUserData, getUserData } from '../lib/firebase.userData';
+import { initializeUserData, getUserData, updateUserData } from '../lib/firebase.userData';
 import { subscribe, create, update, remove, getAll, getUserDocuments } from '../lib/firebase.services';
 import { getWalletSummary } from '../utils/helpers';
 import { calculateTotalCost, generateLoanNumber } from '../utils/emiCalculator';
@@ -76,6 +76,13 @@ const initialState = {
     cloudSync: false,
   },
 };
+
+// Built-in categories are always added back on load and aren't saved per user,
+// so screens treat them as fixed.
+export const DEFAULT_CATEGORY_NAMES = initialState.categories.map((c) => c.name);
+
+// A saved currency is a three-letter code such as INR.
+const savedCurrency = (value) => (typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : null);
 
 const rankEMILoan = (loan) => {
   let score = 0;
@@ -209,8 +216,11 @@ function appReducer(state, action) {
   switch (action.type) {
     case 'SET_USER':
       return { ...state, user: action.payload };
-    case 'SET_USER_DATA':
-      return { ...state, userData: action.payload };
+    case 'SET_USER_DATA': {
+      // The account's saved currency wins over the default.
+      const currency = savedCurrency(action.payload && action.payload.currency);
+      return { ...state, userData: action.payload, ...(currency ? { currency } : {}) };
+    }
     case 'SET_LOADING':
       return { ...state, loading: action.payload };
     case 'ADD_TRANSACTION':
@@ -333,7 +343,11 @@ function appReducer(state, action) {
         notifications: [],
       };
     case 'SET_CURRENCY':
-      return { ...state, currency: action.payload };
+      return {
+        ...state,
+        currency: action.payload,
+        userData: state.userData ? { ...state.userData, currency: action.payload } : state.userData,
+      };
     case 'TOGGLE_DARK_MODE':
       const newDarkMode = !state.darkMode;
       localStorage.setItem('darkMode', newDarkMode);
@@ -1164,10 +1178,13 @@ export function AppProvider({ children }) {
       dispatch({ type: 'CLEAR_ALL_NOTIFICATIONS' });
     },
     setCurrency: (currency) => {
-      if (state.user && state.userData) {
-        initializeUserData(state.user.uid, { currency });
-      }
       dispatch({ type: 'SET_CURRENCY', payload: currency });
+      // Merge into the user's record. (initializeUserData would replace the
+      // whole record, and was always rejected because email was missing.)
+      if (!state.user) return Promise.resolve();
+      const saving = updateUserData(state.user.uid, { currency });
+      saving.catch((error) => console.error('Error saving currency:', error));
+      return saving;
     },
     toggleDarkMode: () => {
       dispatch({ type: 'TOGGLE_DARK_MODE' });
@@ -1192,7 +1209,7 @@ export function AppProvider({ children }) {
     },
     updateSettings: (settings) => {
       if (state.user && state.userData) {
-        initializeUserData(state.user.uid, { settings });
+        updateUserData(state.user.uid, { settings }).catch((error) => console.error('Error saving settings:', error));
       }
       dispatch({ type: 'UPDATE_SETTINGS', payload: settings });
     },

@@ -1,0 +1,203 @@
+/* Spentro design system. Every class is prefixed with "sp-" so it never
+   collides with the classic interface's Tailwind classes. */
+
+:root {
+  --sp-ink: #0A1F1C;
+  --sp-muted: #526663;
+  --sp-soft: #6B807C;
+  --sp-line: #DCE8E5;
+  --sp-line-2: #EDF3F1;
+  --sp-field: #F7FAF9;
+  --sp-mist: #F3F8F7;
+  --sp-mint: #E2F5F0;
+  --sp-deep: #0B3F38;
+  --sp-glow: #8CF3DA;
+  --sp-teal: #0F766E;
+  --sp-accent: #14B8A6;
+  --sp-green: #0B7A5C;
+  --sp-red: #B23C17;
+  --sp-amber-ink: #8A4F00;
+  --sp-out: cubic-bezier(.2,.8,.2,1);
+  --sp-spring: cubic-bezier(.34,1.45,.5,1);
+  --sp-display: 'Inter Tight', Inter, system-ui, sans-serif;
+}
+
+body.sp-body { background: #EAF2F0; }
+.sp-app { min-height: 100vh; background: linear-gradient(180deg,#F7FAF9 0%,#E9F1EF 100%); color: var(--sp-ink); font-family: Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+.sp-app *, .sp-app *::before, .sp-app *::after { box-sizing: border-box; }
+/* Base element rules. :where() keeps them at class-level specificity so .sp-btn,
+   .sp-key and friends win, and :not(.sp-classic *) leaves classic screens shown
+   inside the shell exactly as the classic layout styles them. */
+.sp-app :where(button, input, select, textarea):where(:not(.sp-classic *)) { font: inherit; color: inherit; }
+.sp-app :where(button):where(:not(.sp-classic *)) { cursor: pointer; }
+.sp-app :where(button:disabled):where(:not(.sp-classic *)) { cursor: default; }
+.sp-app :where(a):where(:not(.sp-classic *)) { color: var(--sp-teal); text-decoration: none; }
+.sp-app :where(svg):where(:not(.sp-classic *)) { display: inline-block; flex: none; }
+.sp-app :where(img):where(:not(.sp-classic *)) { max-width: 100%; }
+
+.sp-screen { position: relative; width: 100%; max-width: 480px; min-height: 100vh; margin: 0 auto; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top, 0px); }
+.sp-spacer { flex: 1 0 120px; }
+.sp-dock { position: sticky; bottom: 0; z-index: 20; margin-top: -104px; pointer-events: none; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.sp-dock > * { pointer-events: auto; }
+
+/* Classic screens shown inside the Spentro shell */
+.sp-classic > * { padding-top: 8px !important; padding-left: 16px !important; padding-right: 16px !important; max-width: 100% !important; }
+
+/* Type */
+.sp-title { margin: 0; padding: 14px 24px 0; font-family: var(--sp-display); font-size: 34px; line-height: 1.1; font-weight: 600; letter-spacing: -0.025em; }
+.sp-sub { margin: 2px 0 0; padding: 0 24px; font-family: var(--sp-display); font-size: 20px; line-height: 1.3; letter-spacing: -0.02em; color: var(--sp-soft); }
+.sp-h2 { margin: 0; font-family: var(--sp-display); font-size: 19px; font-weight: 600; letter-spacing: -0.015em; }
+.sp-money { font-family: var(--sp-display); font-weight: 600; letter-spacing: -0.025em; }
+.sp-label { margin: 26px 24px 10px; font-size: 13px; font-weight: 600; color: var(--sp-muted); }
+.sp-k { font-size: 11px; color: var(--sp-muted); }
+.sp-v { font-size: 15px; font-weight: 600; }
+.sp-help { font-size: 12px; font-weight: 400; color: var(--sp-muted); }
+.sp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Surfaces */
+.sp-topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 20px 16px 0; }
+.sp-round { flex: none; width: 46px; height: 46px; border-radius: 999px; background: #FFFFFF; border: 1px solid var(--sp-line); color: var(--sp-ink); display: flex; align-items: center; justify-content: center; }
+.sp-card { margin: 14px 16px 0; padding: 20px; border-radius: 32px; background: #FFFFFF; border: 1px solid var(--sp-line); box-shadow: 0 22px 34px -30px rgba(5,46,41,.5); }
+.sp-hero { position: relative; overflow: hidden; margin: 20px 8px 0; padding: 22px 12px 12px; border-radius: 36px; background: radial-gradient(120% 120% at 100% 0%,#4FE0C6 0%,#0F7F70 28%,#08433B 60%,#041F1B 100%); color: #FFFFFF; box-shadow: 0 30px 44px -30px rgba(5,46,41,.7); }
+.sp-hero > * { position: relative; }
+.sp-wave { position: absolute !important; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .5; pointer-events: none; animation: sp-drift 15s ease-in-out infinite alternate; }
+.sp-tiles { display: grid; gap: 6px; margin-top: 18px; }
+.sp-tile { min-width: 0; padding: 12px; border-radius: 20px; background: #FFFFFF; color: var(--sp-ink); }
+.sp-base { flex: 1; margin-top: 22px; padding: 12px 16px 120px; border-radius: 40px 40px 0 0; background: #FFFFFF; box-shadow: 0 -18px 40px -30px rgba(5,46,41,.45); display: flex; flex-direction: column; }
+.sp-grab { width: 40px; height: 5px; border-radius: 3px; background: #D3E2DF; align-self: center; }
+.sp-row { display: flex; align-items: center; gap: 14px; padding: 12px 8px; border-bottom: 1px solid var(--sp-line-2); }
+.sp-ic { flex: none; width: 46px; height: 46px; border-radius: 999px; display: flex; align-items: center; justify-content: center; font-size: 20px; line-height: 1; }
+.sp-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
+.sp-empty { padding: 36px 24px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+
+/* Controls */
+.sp-btn { height: 52px; padding: 0 22px; border-radius: 999px; border: 1px solid transparent !important; font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
+.sp-btn-sm { height: 44px; padding: 0 18px; font-size: 13px; }
+.sp-app .sp-btn-dark, .sp-app a.sp-btn-dark { background: var(--sp-deep); color: #FFFFFF; }
+.sp-app .sp-btn-ghost, .sp-app a.sp-btn-ghost { background: #FFFFFF; color: var(--sp-ink); border-color: #CFE0DC !important; }
+.sp-app .sp-btn-soft { background: #E7F5F1; color: #0B5A4F; }
+.sp-app .sp-btn-danger { background: #FFF4F0; color: #A33412; border-color: #F3CFC4 !important; }
+.sp-app .sp-btn:disabled { background: #EEF4F2; color: #7D928E; border-color: var(--sp-line) !important; }
+.sp-chip { flex: none; height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--sp-line) !important; background: #FFFFFF; color: var(--sp-ink); font-size: 12px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.sp-app .sp-chip[aria-pressed="true"] { background: var(--sp-deep); border-color: var(--sp-deep) !important; color: #FFFFFF; }
+.sp-seg { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 4px; border-radius: 999px; background: #FFFFFF; border: 1px solid var(--sp-line); }
+.sp-seg > .sp-thumb { position: absolute; left: 4px; top: 4px; height: 44px; border-radius: 999px; background: var(--sp-deep); transition: transform .42s var(--sp-spring); }
+.sp-seg > button { position: relative; min-width: 0; height: 44px; padding: 0 6px; border-radius: 999px; color: #37524E; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .3s ease; }
+.sp-seg > button[aria-pressed="true"] { color: #FFFFFF; }
+.sp-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 12px; font-weight: 600; color: #37524E; }
+.sp-input { width: 100%; min-width: 0; height: 52px; padding: 0 16px; border-radius: 16px; border: 1px solid #CFE0DC; background: var(--sp-field); color: var(--sp-ink); font-size: 15px; font-weight: 500; outline: none; transition: border-color .2s ease, box-shadow .2s ease, background-color .2s ease; }
+.sp-input:focus { border-color: var(--sp-accent); background: #FFFFFF; box-shadow: 0 0 0 4px rgba(20,184,166,.16); }
+.sp-track { height: 10px; border-radius: 5px; background: #EEF4F2; overflow: hidden; }
+.sp-track > span { display: block; height: 100%; border-radius: 5px; transform-origin: left; animation: sp-fillx .9s var(--sp-out) .25s both; transition: width .6s var(--sp-out); }
+.sp-toggle { flex: none; width: 52px; height: 32px; padding: 3px; border-radius: 999px; background: #C3D6D1; display: flex; transition: background-color .3s ease; }
+.sp-toggle > span { width: 26px; height: 26px; border-radius: 999px; background: #FFFFFF; box-shadow: 0 2px 6px rgba(0,0,0,.25); transition: transform .42s var(--sp-spring); }
+.sp-toggle.on { background: var(--sp-teal); }
+.sp-toggle.on > span { transform: translateX(20px); }
+
+/* Range slider: a filled track (set --fill to the value's percentage) and a large thumb */
+.sp-range { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; margin: 0; background: transparent; cursor: pointer; touch-action: pan-y; }
+.sp-range:focus { outline: none; }
+.sp-range::-webkit-slider-runnable-track { height: 8px; border-radius: 999px; background: linear-gradient(90deg, var(--sp-teal) var(--fill, 50%), #DCE8E5 var(--fill, 50%)); }
+.sp-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 28px; height: 28px; margin-top: -10px; border-radius: 999px; background: #FFFFFF; border: 3px solid var(--sp-teal); box-shadow: 0 4px 10px -2px rgba(5,46,41,.4); transition: transform .2s var(--sp-spring); }
+.sp-range:active::-webkit-slider-thumb { transform: scale(1.12); }
+.sp-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(20,184,166,.35); }
+.sp-range::-moz-range-track { height: 8px; border-radius: 999px; background: #DCE8E5; }
+.sp-range::-moz-range-progress { height: 8px; border-radius: 999px; background: var(--sp-teal); }
+.sp-range::-moz-range-thumb { width: 22px; height: 22px; border-radius: 999px; background: #FFFFFF; border: 3px solid var(--sp-teal); box-shadow: 0 4px 10px -2px rgba(5,46,41,.4); }
+.sp-range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px rgba(20,184,166,.35); }
+.sp-hscroll { display: flex; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x mandatory; scroll-padding-inline: 16px; overscroll-behavior-x: contain; }
+.sp-hscroll::-webkit-scrollbar { display: none; }
+.sp-hscroll > * { scroll-snap-align: start; }
+
+/* Touch response and focus */
+.sp-app :where(button, a):where(:not(.sp-classic *)) { transition: transform .16s var(--sp-out), background-color .32s ease, color .32s ease, border-color .32s ease, box-shadow .32s var(--sp-out); -webkit-tap-highlight-color: transparent; }
+.sp-app :where(button:not(:disabled), a):where(:not(.sp-classic *)):active { transform: scale(.96); }
+.sp-app :where(button, a, select):where(:not(.sp-classic *)):focus-visible { outline: 2px solid var(--sp-accent); outline-offset: 2px; }
+
+/* Add screen */
+.sp-add { min-height: 100vh; min-height: 100dvh; background: radial-gradient(130% 30% at 100% 0%,#5EEAD4 0%,#0F7F70 34%,#06322C 72%,#041F1B 100%) #041F1B; }
+.sp-add-col { width: 100%; max-width: 480px; min-height: 100vh; min-height: 100dvh; margin: 0 auto; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top, 0px); }
+.sp-key { height: 52px; border-radius: 999px; border: 1px solid #E3EEEB !important; background: linear-gradient(180deg,#FFFFFF,#F2F7F6); box-shadow: inset 0 1px 0 #FFFFFF, 0 10px 18px -16px rgba(5,46,41,.6); font-family: var(--sp-display); font-size: 22px; font-weight: 600; color: var(--sp-ink); display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.sp-app .sp-key:active { background: #E4F1EE; }
+
+/* Odometer */
+.sp-odo { display: inline-flex; }
+.sp-odo-col { display: inline-block; height: 1em; line-height: 1em; overflow: hidden; }
+.sp-odo-reel { display: flex; flex-direction: column; transition: transform 1.05s var(--sp-out); }
+.sp-odo-reel > span { display: block; height: 1em; line-height: 1em; }
+
+/* Motion */
+@keyframes sp-rise { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+@keyframes sp-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sp-pop { from { opacity: 0; transform: scale(.86); } to { opacity: 1; transform: scale(1); } }
+@keyframes sp-tickA { from { transform: scale(1.07); } to { transform: scale(1); } }
+@keyframes sp-tickB { from { transform: scale(1.07); } to { transform: scale(1); } }
+@keyframes sp-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes sp-fillx { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes sp-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes sp-sheet { from { transform: translateY(105%); } to { transform: none; } }
+@keyframes sp-drift { from { transform: translate3d(0,0,0) scale(1.04); } to { transform: translate3d(-16px,10px,0) scale(1.16); } }
+@keyframes sp-nudge { 0%, 70%, 100% { transform: translateX(0); opacity: .45; } 85% { transform: translateX(6px); opacity: 1; } }
+@keyframes sp-ping { from { box-shadow: 0 0 0 0 rgba(217,119,6,.55); } to { box-shadow: 0 0 0 9px rgba(217,119,6,0); } }
+@keyframes sp-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes sp-collapse { from { max-height: 160px; opacity: 1; } to { max-height: 0; opacity: 0; } }
+@keyframes sp-burst { from { transform: scale(.7); opacity: .6; } to { transform: scale(2); opacity: 0; } }
+@keyframes sp-toast { from { transform: translateY(140%); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes sp-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes sp-spin { to { transform: rotate(360deg); } }
+@keyframes sp-breathe { 0%, 100% { transform: rotate(45deg) scale(1); } 50% { transform: rotate(45deg) scale(.86); } }
+
+.sp-rise { animation: sp-rise .64s var(--sp-out) both; }
+.sp-d1 { animation-delay: .06s; } .sp-d2 { animation-delay: .12s; } .sp-d3 { animation-delay: .18s; }
+.sp-d4 { animation-delay: .24s; } .sp-d5 { animation-delay: .30s; }
+.sp-fade { animation: sp-fade .4s ease both; }
+.sp-pop { animation: sp-pop .42s var(--sp-spring) both; }
+.sp-tick-a { animation: sp-tickA .22s var(--sp-out); }
+.sp-tick-b { animation: sp-tickB .22s var(--sp-out); }
+.sp-grow { transform-origin: bottom; animation: sp-grow .8s var(--sp-out) .25s both; }
+.sp-fillx { transform-origin: left; animation: sp-fillx .9s var(--sp-out) .3s both; }
+.sp-draw { stroke-dasharray: 1; animation: sp-draw 1.2s var(--sp-out) .2s both; }
+.sp-sheet { animation: sp-sheet .48s var(--sp-out) both; }
+.sp-nudge { animation: sp-nudge 2.4s ease-in-out infinite; }
+.sp-ping { animation: sp-ping 1.8s ease-out infinite; }
+.sp-skel { display: block; border-radius: 10px; background: linear-gradient(90deg,#E3EDEA 30%,#F6FAF9 50%,#E3EDEA 70%); background-size: 300% 100%; animation: sp-shimmer 1.3s linear infinite; }
+.sp-collapse { overflow: hidden; animation: sp-collapse .34s var(--sp-out) both; }
+.sp-burst { animation: sp-burst 1s var(--sp-out) .12s both; }
+.sp-burst.late { animation-delay: .32s; }
+.sp-toast { animation: sp-toast .44s var(--sp-spring) both; }
+.sp-drain { transform-origin: left; animation: sp-drain 5s linear both; }
+.sp-spinning { animation: sp-spin .9s linear infinite; }
+.sp-breathe { animation: sp-breathe 1.4s ease-in-out infinite; }
+.sp-stagger > * { animation: sp-rise .56s var(--sp-out) both; }
+.sp-stagger > :nth-child(2) { animation-delay: .04s; } .sp-stagger > :nth-child(3) { animation-delay: .08s; }
+.sp-stagger > :nth-child(4) { animation-delay: .12s; } .sp-stagger > :nth-child(5) { animation-delay: .16s; }
+.sp-stagger > :nth-child(6) { animation-delay: .20s; } .sp-stagger > :nth-child(n+7) { animation-delay: .24s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-app *, .sp-app *::before, .sp-app *::after { animation: none !important; transition: none !important; }
+}
+
+/* Ring charts turn into place; reached goals throw a little confetti */
+@keyframes sp-spin-in { from { opacity: 0; transform: rotate(-110deg) scale(.82); } to { opacity: 1; transform: none; } }
+.sp-spin-in { animation: sp-spin-in .9s var(--sp-out) .15s both; }
+@keyframes sp-confetti { 0% { opacity: 0; transform: translate(0, 0) rotate(0); } 15% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--dx), 130px) rotate(var(--r)); } }
+.sp-confetti { position: absolute; top: 18px; width: 7px; height: 11px; border-radius: 2px; pointer-events: none; animation: sp-confetti 1.8s var(--sp-out) both; }
+@media (prefers-reduced-motion: reduce) { .sp-confetti { display: none; } }
+
+/* Bars that grow from the baseline inside SVG charts */
+.sp-svg-grow { transform-box: fill-box; transform-origin: bottom; animation: sp-grow .8s var(--sp-out) both; }
+@media (prefers-reduced-motion: reduce) { .sp-svg-grow { animation: none; } }
+
+/* A light sweeps over a receipt photo while it is being read */
+@keyframes sp-scanline { from { top: 6%; } to { top: 92%; } }
+.sp-scanline { position: absolute; left: 5%; right: 5%; top: 6%; height: 2px; border-radius: 2px; background: #5EEAD4; box-shadow: 0 0 16px 3px rgba(94,234,212,.65); animation: sp-scanline 1.5s ease-in-out infinite alternate; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .sp-scanline { top: 50%; } }
+
+/* Spending pace: liquid waves in today's capsule, a pulse on today's date, a glow when over every limit */
+@keyframes sp-wave { to { transform: translateX(-50%); } }
+.sp-wave-run { transform-box: fill-box; animation: sp-wave 2.8s linear infinite; }
+.sp-wave-run.slow { animation-duration: 4.6s; animation-direction: reverse; }
+@keyframes sp-today { from { transform: scale(1); opacity: .6; } to { transform: scale(1.32); opacity: 0; } }
+.sp-today-pulse { position: absolute; inset: 0; border-radius: 12px; border: 2px solid #0D9488; animation: sp-today 1.8s ease-out infinite; pointer-events: none; }
+@keyframes sp-glow { 0%, 100% { stroke-opacity: .12; } 50% { stroke-opacity: .8; } }
+.sp-glow { animation: sp-glow 1.6s ease-in-out infinite; }
