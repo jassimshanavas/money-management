@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "Spentro",
+  "short_name": "Spentro",
+  "description": "Spend like a pro. Track spending, budgets, cards, EMIs and what you'll save.",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F7FAF9",
+  "theme_color": "#F7FAF9",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Add an entry", "short_name": "Add", "url": "/add", "icons": [{ "src": "/icons/shortcut-add.png", "sizes": "96x96", "type": "image/png" }] },
+    { "name": "Forecast", "short_name": "Forecast", "url": "/forecast", "icons": [{ "src": "/icons/shortcut-forecast.png", "sizes": "96x96", "type": "image/png" }] }
+  ]
+}

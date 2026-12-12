@@ -3,6 +3,7 @@ import { signUp, signIn, signInWithGoogle, resetPassword } from '../../lib/fireb
 import { initializeUserData, getUserData } from '../../lib/firebase.userData';
 import { Brand } from '../ui/chrome';
 import { Ico, Seg, WAVE } from '../ui/kit';
+import { InstallEntry } from '../ui/install';
 import { P } from '../ui/icons';
 
 const FEATURES = [
@@ -91,6 +92,7 @@ export default function Welcome() {
             </div>
           </section>
           <div style={{ display: 'flex', justifyContent: 'center', gap: 16, padding: '14px 12px 0', fontSize: 12, fontWeight: 500, color: '#37524E', flexWrap: 'wrap' }}><span>Secure and encrypted</span><span>Syncs across devices</span><span>Free to use</span></div>
+          <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 14 }}><InstallEntry variant="link" /></div>
           <section style={{ padding: '32px 16px 0' }}>
             <h2 style={{ margin: '0 8px 14px', fontFamily: 'var(--sp-display)', fontSize: 26, fontWeight: 600, letterSpacing: '-0.025em' }}>What you get</h2>
             <div className="sp-stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>

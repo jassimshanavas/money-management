@@ -6,6 +6,7 @@ import { Link } from '../router';
 import { Ico, WAVE } from '../ui/kit';
 import { P } from '../ui/icons';
 import { toDate } from '../lib/finance';
+import { InstallEntry } from '../ui/install';
 
 // Every feature of the app, grouped the way the classic sidebar groups them.
 
@@ -121,6 +122,8 @@ export default function Menu() {
           ))}
         </div>
       </section>
+
+      <div style={{ padding: '20px 16px 0' }}><InstallEntry /></div>
 
       <section style={{ padding: '28px 16px 0' }}>
         <h2 style={{ margin: '0 8px 12px', fontSize: 13, fontWeight: 600, color: '#526663' }}>Account</h2>
