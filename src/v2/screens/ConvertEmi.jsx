@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { format } from 'date-fns';
+import { format, differenceInCalendarDays } from 'date-fns';
 import { useApp } from '../../hooks/useAppContext';
 import { calculateTotalCost, validateEMIParams } from '../../utils/emiCalculator';
 import { navigate } from '../router';
@@ -20,21 +20,28 @@ function addDaysToDate(dateValue, days) {
   return date.toISOString().split('T')[0];
 }
 
-function defaultStatementDate(transactionDate, wallet) {
-  const baseDate = transactionDate ? new Date(transactionDate) : new Date();
-  if (wallet?.billingDate) {
-    const target = new Date(baseDate);
-    const billingDay = Number(wallet.billingDate);
-    const daysInMonth = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
-    target.setDate(Math.min(billingDay, daysInMonth));
-    if (target < baseDate) {
-      target.setMonth(target.getMonth() + 1);
-      const nextMonthDays = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
-      target.setDate(Math.min(billingDay, nextMonthDays));
-    }
-    return target.toISOString().split('T')[0];
+// A calendar day as UTC midnight: 'yyyy-MM-dd' as written, anything else by its local day.
+function calendarDay(value) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const [y, m, d] = value.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d));
   }
-  return baseDate.toISOString().split('T')[0];
+  const d = value ? new Date(value) : new Date();
+  const base = Number.isNaN(d.getTime()) ? new Date() : d;
+  return new Date(Date.UTC(base.getFullYear(), base.getMonth(), base.getDate()));
+}
+
+// The first statement on or after the day the bank booked the EMI: that is
+// the statement the first instalment is billed on. (HDFC: booked 17 Dec with
+// statements on the 13th -> first EMI on 13 Jan.)
+function defaultStatementDate(bookedOn, wallet) {
+  const base = calendarDay(bookedOn);
+  const billingDay = Number(wallet?.billingDate);
+  if (!billingDay) return base.toISOString().split('T')[0];
+  const onDay = (y, m) => new Date(Date.UTC(y, m, Math.min(billingDay, new Date(Date.UTC(y, m + 1, 0)).getUTCDate())));
+  let target = onDay(base.getUTCFullYear(), base.getUTCMonth());
+  if (target < base) target = onDay(base.getUTCFullYear(), base.getUTCMonth() + 1);
+  return target.toISOString().split('T')[0];
 }
 
 const num = (v) => v.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
@@ -53,14 +60,19 @@ export default function ConvertEmi({ entry, loan = null, onClose }) {
   const editing = !!loan;
   const wallet = wallets.find((w) => sameId(w.id, entry.walletId));
   const dueDateDuration = Number(wallet?.dueDateDuration || 20);
-  const [form, setForm] = useState(() => ({
-    interestRate: String(loan?.interestRatePA ?? 18),
-    tenureMonths: Number(loan?.tenureMonths ?? 3),
-    processingFee: String(loan?.processingFee ?? 0),
-    igstRate: String(loan?.igstRate ?? 18),
-    loanBookingDate: dateInput(loan?.loanBookingDate) || new Date().toISOString().split('T')[0],
-    statementDate: dateInput(loan?.statementDate) || defaultStatementDate(entry.date, wallet),
-  }));
+  const [form, setForm] = useState(() => {
+    const booked = dateInput(loan?.loanBookingDate) || format(new Date(), 'yyyy-MM-dd');
+    return {
+      interestRate: String(loan?.interestRatePA ?? 18),
+      tenureMonths: Number(loan?.tenureMonths ?? 3),
+      processingFee: String(loan?.processingFee ?? 0),
+      igstRate: String(loan?.igstRate ?? 18),
+      loanBookingDate: booked,
+      statementDate: dateInput(loan?.statementDate) || defaultStatementDate(booked, wallet),
+    };
+  });
+  // The statement date follows the booking date until it's picked by hand.
+  const [statementPicked, setStatementPicked] = useState(!!loan?.statementDate);
   const [ticks, setTicks] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -68,6 +80,7 @@ export default function ConvertEmi({ entry, loan = null, onClose }) {
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const m = (v) => money(v, currency);
   const firstPaymentDate = addDaysToDate(form.statementDate, dueDateDuration);
+  const interestDays = (() => { const a = localDay(form.loanBookingDate); const b = localDay(firstPaymentDate); return a && b ? differenceInCalendarDays(b, a) : 0; })();
 
   const preview = useMemo(() => {
     try {
@@ -180,11 +193,11 @@ export default function ConvertEmi({ entry, loan = null, onClose }) {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
         <label className="sp-field">Processing fee<input className="sp-input" type="text" inputMode="decimal" value={form.processingFee} onChange={(e) => set({ processingFee: num(e.target.value) })} style={field} /></label>
         <label className="sp-field">IGST rate (%)<input className="sp-input" type="text" inputMode="decimal" value={form.igstRate} onChange={(e) => set({ igstRate: num(e.target.value) })} style={field} /></label>
-        <label className="sp-field">Loan booked on<input className="sp-input" type="date" value={form.loanBookingDate} onChange={(e) => e.target.value && set({ loanBookingDate: e.target.value })} style={field} /></label>
-        <label className="sp-field">Statement date<input className="sp-input" type="date" value={form.statementDate} onChange={(e) => e.target.value && set({ statementDate: e.target.value })} style={field} /></label>
+        <label className="sp-field">Loan booked on<input className="sp-input" type="date" value={form.loanBookingDate} onChange={(e) => e.target.value && set({ loanBookingDate: e.target.value, ...(statementPicked ? {} : { statementDate: defaultStatementDate(e.target.value, wallet) }) })} style={field} /></label>
+        <label className="sp-field">First EMI statement<input className="sp-input" type="date" value={form.statementDate} onChange={(e) => { if (!e.target.value) return; setStatementPicked(true); set({ statementDate: e.target.value }); }} style={field} /></label>
       </div>
       <p style={{ margin: '-4px 4px 0', fontSize: 12, lineHeight: 1.5, color: '#526663' }}>
-        Principal and interest post on each statement day, starting {pretty(form.statementDate)}. The first payment is due {pretty(firstPaymentDate)}, {dueDateDuration} days later, and month 1 interest runs from the booking date.
+        Use the booking date from your bank's EMI table. Principal and interest post on each statement day, starting {pretty(form.statementDate)}. The first payment is due {pretty(firstPaymentDate)}, {dueDateDuration} days later, and month 1 interest runs from the booking date to then{interestDays > 0 ? ` (${interestDays} days)` : ''}.
       </p>
 
       {!ok && <Note tone="warn">{validation.errors[0]}</Note>}
