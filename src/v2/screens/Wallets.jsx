@@ -6,9 +6,10 @@ import { navigate } from '../router';
 import { Ico, Note, Sheet, Toast } from '../ui/kit';
 import { P } from '../ui/icons';
 import { walletArt, walletInk, walletGlow } from '../lib/look';
-import { money, moneyShort, walletsWithSummary, sameId } from '../lib/finance';
+import { money, moneyShort, walletsWithSummary, sameId, localDay } from '../lib/finance';
 import useBillingSync from '../lib/useBillingSync';
 import PaymentSheet from './PaymentSheet';
+import LimitSheet from './LimitSheet';
 
 // Wallets and cards. Creating, renaming, selecting and deleting wallets call
 // the same context functions with the same fields as the classic MultiWallet.
@@ -34,6 +35,7 @@ export default function Wallets() {
   const [renaming, setRenaming] = useState(null);
   const [asking, setAsking] = useState(null);
   const [paying, setPaying] = useState(null);
+  const [limitFor, setLimitFor] = useState(null);
   const [toast, setToast] = useState(null);
   const [error, setError] = useState('');
   const toastTimer = useRef(null);
@@ -128,7 +130,7 @@ export default function Wallets() {
         <section key={sel.id} className="sp-base sp-rise sp-d3" aria-label={`${sel.name} details`} style={{ gap: 14 }}>
           <div className="sp-grab" />
           <h2 className="sp-h2" style={{ margin: '0 8px', fontSize: 20 }}>{sel.name}</h2>
-          {sel.type === 'credit' ? <CardDetails w={sel} m={m} currency={currency} onRecord={() => setPaying(sel)} /> : (
+          {sel.type === 'credit' ? <CardDetails w={sel} m={m} currency={currency} onRecord={() => setPaying(sel)} onLimit={() => setLimitFor(sel)} /> : (
             <>
               <div className="sp-stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                 <div style={{ padding: 16, borderRadius: 22, background: '#E2F5F0', minWidth: 0 }}><div style={{ fontSize: 12, color: '#37524E' }}>Income</div><strong className="sp-money" style={{ fontSize: 20, color: '#076146' }}>{moneyShort(sel.income || 0, currency)}</strong></div>
@@ -163,6 +165,7 @@ export default function Wallets() {
           </div>
         </Sheet>
       )}
+      {limitFor && <LimitSheet wallet={limitFor} onClose={() => setLimitFor(null)} onSaved={(title, detail) => { setLimitFor(null); say(title, detail); }} />}
       {paying && <PaymentSheet wallet={paying} onClose={() => setPaying(null)} onSaved={(title, detail) => { setPaying(null); say(title, detail); }} />}
       {toast && <Toast key={toast.at} title={toast.title} detail={toast.detail} />}
     </>
@@ -171,13 +174,17 @@ export default function Wallets() {
 
 const cardBtn = { width: 44, height: 44, borderRadius: 999, border: '1px solid rgba(255,255,255,.6)', background: 'rgba(255,255,255,.82)', color: '#0A1F1C', boxShadow: '0 8px 14px -8px rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center' };
 
-function CardDetails({ w, m, currency, onRecord }) {
+function CardDetails({ w, m, currency, onRecord, onLimit }) {
   const limit = w.creditLimit || 0;
   const pct = (v) => `${limit > 0 ? Math.min(100, Math.max(0, (v / limit) * 100)) : 0}%`;
   const legend = [['Unpaid bill', w.unpaidBillAmount || 0, '#D9622B'], ['Unbilled', w.unbilledAmount || 0, '#D97706'], ['EMI blocked', w.emiBlockedAmount || 0, '#7C5CDB'], ['Available', w.availableCredit || 0, '#BFE9DF']];
   const d = w.daysUntilDue;
   const dueColor = d !== null && d !== undefined && d < 7 ? '#B23C17' : d !== null && d !== undefined && d < 14 ? '#8A4F00' : '#0A1F1C';
   const unpaid = w.hasUnpaidBill && (w.unpaidBillAmount || 0) > 0;
+  const changes = Array.isArray(w.creditLimitHistory) ? w.creditLimitHistory : [];
+  const last = changes[changes.length - 1];
+  const lastDay = last ? localDay(last.date) : null;
+  const lastRaise = last && lastDay ? `${Number(last.to) >= Number(last.from) ? 'Raised' : 'Lowered'} ${format(lastDay, 'd MMM yyyy')} · was ${moneyShort(last.from, currency)}` : '';
   const facts = [
     ['Credit limit', m(limit)],
     ['Credit limit used', m(w.creditUsed || 0)],
@@ -204,11 +211,17 @@ function CardDetails({ w, m, currency, onRecord }) {
         </div>
       </div>
       <div className="sp-stagger" style={{ display: 'flex', flexDirection: 'column', padding: '0 8px' }}>
-        {facts.map(([k, v, c]) => (
+        {facts.map(([k, v, c]) => (k === 'Credit limit' ? (
+          <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '7px 0', borderBottom: '1px solid #EDF3F1', fontSize: 13 }}>
+            <span style={{ color: '#526663', display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>{k}{lastRaise && <span style={{ fontSize: 11, color: '#7D928E' }}>{lastRaise}</span>}</span>
+            <strong style={{ fontWeight: 600, marginLeft: 'auto', textAlign: 'right' }}>{v}</strong>
+            <button type="button" className="sp-chip" onClick={onLimit} aria-label={`Change the credit limit of ${w.name}`} style={{ height: 34, padding: '0 12px', flex: 'none' }}><Ico d="M12 19V5M6 11l6-6 6 6" size={12} stroke={2.6} />Change</button>
+          </div>
+        ) : (
           <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '11px 0', borderBottom: '1px solid #EDF3F1', fontSize: 13 }}>
             <span style={{ color: '#526663' }}>{k}</span><strong style={{ fontWeight: 600, textAlign: 'right', color: c || '#0A1F1C' }}>{v}</strong>
           </div>
-        ))}
+        )))}
       </div>
       {unpaid && (
         <div style={{ padding: 18, borderRadius: 28, background: 'radial-gradient(120% 120% at 100% 0%,#2FC9AE 0%,#0B5D52 40%,#052A25 100%)', color: '#FFFFFF', display: 'flex', flexDirection: 'column', gap: 10 }}>
