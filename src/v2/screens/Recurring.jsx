@@ -9,7 +9,7 @@ import {
   FREQS, PAY_RULES, freqOf, freqFor, daysFreq, daysOf, nearestFreqId, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule,
   suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats,
 } from '../lib/plan';
-import { RepeatChart, SERIES } from '../ui/charts';
+import { RepeatChart, SERIES, NEUTRAL } from '../ui/charts';
 import { useNotRepeats } from '../lib/notRepeats';
 
 // Bills, subscriptions and income that repeat, saved with the classic
@@ -34,6 +34,7 @@ const isDayString = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v
 const clean = (v) => v.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1').replace(/^(\d*\.\d{0,2}).*$/, '$1');
 // A date saved in the format the item already uses (a day, or a timestamp).
 const keepAs = (d, like) => (isDayString(like) || !like ? dayKey(d) : d.toISOString());
+const cap = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 const nameOfKey = (k) => { const n = String(k).split('|').slice(1).join('|'); return n ? n.charAt(0).toUpperCase() + n.slice(1) : String(k); };
 const BELL = 'M12 3a6 6 0 0 0-6 6v3.500l-1.700 3h15.400l-1.700-3V9a6 6 0 0 0-6-6zM9.600 18.500a2.500 2.500 0 0 0 4.800 0';
 const PAUSE = 'M9 5.500v13M15 5.500v13';
@@ -42,8 +43,6 @@ const STOP = 'M7 7h10v10H7z';
 const CHART = 'M5 20V11M10 20V6M15 20v-8M20 20V9';
 const REMINDER_TITLE = 'Upcoming Recurring Expense';
 const INCOME_TITLE = 'Upcoming recurring income';
-const ARROW_IN = 'M12 5v14M6 13l6 6 6-6';
-const ARROW_OUT = 'M12 19V5M6 11l6-6 6 6';
 const FOUND = '#7C5CDB';
 const HOW_LONG = [
   { id: 'open', label: 'No end', hint: 'Repeats until you pause or end it' },
@@ -88,14 +87,17 @@ export default function Recurring() {
       return [];
     }
   }, [transactions, recurringTransactions, notRepeats.list]);
-  const [allFound, setAllFound] = useState(false);
-  const shownFound = allFound ? found : found.slice(0, 3);
   const [showHidden, setShowHidden] = useState(false);
+  const [showEnded, setShowEnded] = useState(false);
+  // The one repeat whose actions are open, and the due rings filling in.
+  const [openId, setOpenId] = useState(null);
+  const [ringOn, setRingOn] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setRingOn(true), 90); return () => clearTimeout(t); }, []);
 
   const perMonth = active.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqFor(r)), 0);
   const perMonthIn = active.filter((r) => kindOf(r) === 'income').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqFor(r)), 0);
   const week = [...Array(7)].map((_, i) => addDays(today, i));
-  const soon = active.filter((r) => r.due && daysUntil(r.due) <= 6);
+  const soon = active.filter((r) => r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 6);
   const soonTotal = soon.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
   // Reminders, as on the classic screen, but at most once per item per due date
@@ -376,17 +378,40 @@ export default function Recurring() {
   };
   const walletName = (id) => { const w = id != null && id !== '' ? (wallets || []).find((x) => x && sameId(x.id, id)) : null; return w ? w.name : null; };
 
-  const chip = (label, d, onClick, extra = {}) => (
-    <button type="button" className="sp-chip" onClick={onClick} disabled={extra.disabled} aria-label={extra.aria} aria-expanded={extra.expanded} style={{ height: 36, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <Ico d={d} size={13} stroke={2.4} />{label}
+  // When a repeat is next, in a word or two, and how close it is.
+  const whenText = (r) => {
+    if (r.status === 'paused') return { text: 'Paused', fg: '#526663' };
+    if (r.status === 'ended') return { text: 'Ended', fg: '#526663' };
+    if (!r.due) return { text: 'No date', fg: '#526663' };
+    const d = daysUntil(r.due);
+    if (d < 0) return { text: `${-d} day${d === -1 ? '' : 's'} late`, fg: '#B23C17', tone: 'late' };
+    if (d === 0) return { text: 'Today', fg: '#8A4F00', tone: 'soon' };
+    if (d === 1) return { text: 'Tomorrow', fg: '#8A4F00', tone: 'soon' };
+    if (d <= 3) return { text: `In ${d} days`, fg: '#8A4F00', tone: 'soon' };
+    if (d <= 7) return { text: `In ${d} days`, fg: '#37524E' };
+    return { text: format(r.due, 'd MMM'), fg: '#37524E' };
+  };
+  // Open one repeat's actions (and only one), and bring it into view.
+  const toggle = (id) => { setOpenId((x) => (x === id ? null : id)); setFreqOpen(null); setConfirm(null); if (histFor !== id) setHistFor(null); };
+  const reveal = (id) => {
+    setOpenId(id); setFreqOpen(null); setConfirm(null); if (histFor !== id) setHistFor(null);
+    setTimeout(() => { const el = document.getElementById(`rep-${id}`); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80);
+  };
+
+  const tool = (label, d, onClick, extra = {}) => (
+    <button type="button" onClick={onClick} disabled={extra.disabled} aria-label={extra.aria} aria-expanded={extra.expanded}
+      style={{ minWidth: 0, height: 58, padding: '0 4px', borderRadius: 16, background: extra.expanded ? '#0B3F38' : '#F3F8F7', color: extra.expanded ? '#FFFFFF' : extra.danger ? '#B23C17' : '#0A1F1C', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 5, fontSize: 11.5, fontWeight: 600, opacity: extra.disabled ? 0.55 : 1 }}>
+      <Ico d={d} size={16} stroke={2.2} />
+      <span style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
     </button>
   );
 
-  const card = (r) => {
+  const row = (r) => {
     const look = catLook(r.category, categories);
     const income = kindOf(r) === 'income';
     const live = r.status === 'active';
     const due = dueText(r);
+    const when = whenText(r);
     const d = r.due ? daysUntil(r.due) : null;
     const f = freqFor(r);
     const seen = history[r.id] || [];
@@ -398,74 +423,86 @@ export default function Recurring() {
     const left = live ? timesLeft(r, r.due) : null;
     const last = endOf(r);
     const wallet = walletName(r.walletId);
-    const overdue = live && d !== null && d < 0;
+    const open = openId === r.id;
+    // How far through its gap it is: the ring fills as the date comes.
+    const span = f.days || (f.weeks ? f.weeks * 7 : f.months * 30.44);
+    const pct = !live || d === null ? 0 : d < 0 ? 1 : Math.min(1, Math.max(0.05, (span - d) / span));
+    const rule = ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : '';
+    const sub = [income ? 'Income' : null, cap(f.every) + rule, r.category, wallet].filter(Boolean).join(' · ');
+    const tools = [
+      tool(seen.length ? `History ${seen.length}` : 'History', CHART, () => setHistFor(histFor === r.id ? null : r.id), { aria: `${r.description} history, ${seen.length} recorded`, expanded: histFor === r.id }),
+      tool('Edit', P.pencil, () => openEdit(r), { disabled: working, aria: `Edit ${r.description}` }),
+      live && tool('Pause', PAUSE, () => pause(r), { disabled: working, aria: `Pause ${r.description}` }),
+      r.status !== 'ended' && tool('End', STOP, () => end(r), { disabled: working, aria: `End ${r.description}` }),
+      tool('Remove', P.trash, () => setConfirm(r.id), { disabled: working, aria: `Remove ${r.description}`, danger: true }),
+    ].filter(Boolean);
     return (
-      <article key={r.id} aria-label={r.description} style={{ position: 'relative', overflow: 'hidden', padding: 16, borderRadius: 26, background: live ? '#FFFFFF' : '#F7FAF9', border: live ? `1px solid ${overdue ? '#F3C3B3' : '#DCE8E5'}` : '1px dashed #BFD3CE', display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-          <span className="sp-ic" style={{ width: 42, height: 42, fontSize: 19, background: look.tint, color: look.ink, filter: live ? 'none' : 'grayscale(.6)', opacity: live ? 1 : 0.75 }}>{look.emoji || <Ico d={look.d} size={19} />}</span>
-          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
-              <strong style={{ fontSize: 16, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: live ? '#0A1F1C' : '#37524E' }}>{r.description}</strong>
-              <strong className="sp-money" style={{ fontSize: 16, fontWeight: 700, whiteSpace: 'nowrap', color: !live ? '#526663' : income ? '#0B7A5C' : '#0A1F1C' }}>{income ? '+' : ''}{ms(r.amount)}</strong>
-            </div>
-            <span style={{ fontSize: 12, color: '#526663' }}>{r.category}{wallet ? ` · ${income ? 'into' : 'from'} ${wallet}` : ''}</span>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+      <article key={r.id} id={`rep-${r.id}`} aria-label={r.description} style={{ position: 'relative', overflow: 'hidden', borderRadius: 24, background: live ? '#FFFFFF' : '#F7FAF9', border: `1px solid ${open ? '#BCD6D0' : '#E1ECE9'}`, boxShadow: open ? '0 20px 32px -28px rgba(5,46,41,.6)' : 'none', transition: 'border-color .3s ease, box-shadow .3s ease' }}>
+        <button type="button" aria-expanded={open} aria-controls={`rep-${r.id}-more`} onClick={() => toggle(r.id)} aria-label={`${r.description}, ${income ? '+' : ''}${m(r.amount)}, ${when.text}. ${open ? 'Hide' : 'Show'} actions`}
+          style={{ width: '100%', minHeight: 72, padding: '12px 12px 12px 10px', display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', background: 'transparent', color: 'inherit' }}>
+          <DueRing pct={pct} tone={when.tone} live={live} on={ringOn}>
+            <span className="sp-ic" style={{ width: 38, height: 38, fontSize: 17, background: look.tint, color: look.ink, filter: live ? 'none' : 'grayscale(.7)', opacity: live ? 1 : 0.7 }}>{look.emoji || <Ico d={look.d} size={17} />}</span>
+          </DueRing>
+          <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <strong style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: live ? '#0A1F1C' : '#37524E' }}>{r.description}</strong>
+            <span style={{ fontSize: 12, color: '#526663', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub}</span>
+          </span>
+          <span style={{ flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+            <strong className="sp-money" style={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', color: !live ? '#526663' : income ? '#0B7A5C' : '#0A1F1C' }}>{income ? '+' : ''}{ms(r.amount)}</strong>
+            <span style={{ fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', color: when.fg }}>{when.text}</span>
+          </span>
+          <Ico d={P.down} size={12} stroke={2.6} style={{ flex: 'none', color: '#7D928E', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .35s var(--sp-out)' }} />
+        </button>
+        {open && (
+          <div id={`rep-${r.id}-more`} className="sp-fade" style={{ padding: '0 12px 12px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 12, borderTop: '1px solid #EDF3F1' }}>
               {live ? (
-                <button type="button" className="sp-badge" aria-expanded={freqOpen === r.id} aria-label={`Repeats ${f.every}. Change how often`} onClick={() => setFreqOpen(freqOpen === r.id ? null : r.id)} style={{ background: '#0B3F38', color: '#FFFFFF', border: 0, cursor: 'pointer' }}>
-                  <Ico d={P.repeat} size={11} stroke={2.6} />{f.every}{ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : ''}<Ico d={P.down} size={10} stroke={3} />
+                <button type="button" className="sp-badge" aria-expanded={freqOpen === r.id} aria-label={`Repeats ${f.every}. Change how often`} onClick={() => setFreqOpen(freqOpen === r.id ? null : r.id)} style={{ height: 28, background: '#0B3F38', color: '#FFFFFF', border: 0, cursor: 'pointer' }}>
+                  <Ico d={P.repeat} size={11} stroke={2.6} />{f.every}{rule}<Ico d={P.down} size={10} stroke={3} />
                 </button>
               ) : (
-                <span className="sp-badge" style={{ background: '#E4ECEA', color: '#37524E' }}><Ico d={P.repeat} size={11} stroke={2.6} />{f.every}{ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : ''}</span>
+                <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#E4ECEA', color: '#37524E' }}><Ico d={P.repeat} size={11} stroke={2.6} />{f.every}{rule}</span>
               )}
-              {income && <span className="sp-badge" style={{ background: '#DDF3EC', color: '#075E46' }}><Ico d={ARROW_IN} size={11} stroke={2.8} />Income</span>}
-              {live && <span className="sp-badge" style={{ background: due.bg, color: due.fg }}>{due.text}</span>}
-              {live && left !== null && <span className="sp-badge" style={{ background: '#EEEAFB', color: '#4B3A9E' }}>{left <= 1 ? 'Last one' : `${left} more`} · ends {format(last, 'd MMM yyyy')}</span>}
-              {r.status === 'paused' && <span className="sp-badge" style={{ background: '#E4ECEA', color: '#37524E' }}><Ico d={PAUSE} size={11} stroke={2.8} />Paused{isDayString(r.pausedOn) ? ` since ${format(parseISO(r.pausedOn), 'd MMM')}` : ''}</span>}
-              {r.status === 'ended' && <span className="sp-badge" style={{ background: '#E4ECEA', color: '#37524E' }}><Ico d={STOP} size={10} stroke={2.8} />{isDayString(r.stoppedOn) ? `Ended ${format(parseISO(r.stoppedOn), 'd MMM yyyy')}` : last ? `Finished ${format(last, 'd MMM yyyy')}` : 'Ended'}</span>}
-              {live && r.reminder && <span className="sp-badge" style={{ background: '#E2F5F0', color: '#0B5A4F' }}><Ico d={BELL} size={11} stroke={2.6} />Reminder</span>}
+              {live && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: due.bg, color: due.fg }}>{due.text}</span>}
+              {live && left !== null && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#EEEAFB', color: '#4B3A9E' }}>{left <= 1 ? 'Last one' : `${left} more`} · ends {format(last, 'd MMM yyyy')}</span>}
+              {r.status === 'paused' && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#E4ECEA', color: '#37524E' }}><Ico d={PAUSE} size={11} stroke={2.8} />Paused{isDayString(r.pausedOn) ? ` since ${format(parseISO(r.pausedOn), 'd MMM')}` : ''}</span>}
+              {r.status === 'ended' && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#E4ECEA', color: '#37524E' }}><Ico d={STOP} size={10} stroke={2.8} />{isDayString(r.stoppedOn) ? `Ended ${format(parseISO(r.stoppedOn), 'd MMM yyyy')}` : last ? `Finished ${format(last, 'd MMM yyyy')}` : 'Ended'}</span>}
+              {live && r.reminder && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#E2F5F0', color: '#0B5A4F' }}><Ico d={BELL} size={11} stroke={2.6} />Reminder</span>}
             </div>
-          </div>
-          <button type="button" onClick={() => setConfirm(r.id)} aria-label={`Remove ${r.description}`} style={{ flex: 'none', width: 44, height: 44, borderRadius: 999, background: '#F3F7F6', color: '#526663', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Ico d={P.close} size={16} stroke={2.4} />
-          </button>
-        </div>
-        {live && freqOpen === r.id && (
-          <div className="sp-rise" role="group" aria-label={`How often ${r.description} repeats`} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginLeft: 54 }}>
-            {FREQS.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={f.id === x.id} disabled={working} onClick={() => changeFreq(r, x.id)} style={{ height: 38 }}>{x.label}</button>)}
-            <button type="button" className="sp-chip" aria-pressed={f.id === 'days'} disabled={working} onClick={() => openEdit(r, 'days')} style={{ height: 38 }}>{f.id === 'days' ? f.label : 'Every N days'}</button>
-            <button type="button" className="sp-chip" aria-pressed={f.id === 'average'} disabled={working} onClick={() => openEdit(r, 'average')} style={{ height: 38 }}>{f.id === 'average' ? `Average · ${f.days} days` : 'Average gap'}</button>
-            {!!f.months && (
-              <div role="group" aria-label={`Which day ${r.description} lands on`} style={{ flex: '1 0 100%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                <span style={{ flex: '1 0 100%', fontSize: 11, fontWeight: 600, color: '#526663' }}>Lands on</span>
-                {PAY_RULES.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={ruleOf(r) === x.id} disabled={working} onClick={() => changeRule(r, x.id)} style={{ height: 38 }}>{x.label}</button>)}
+            {live && freqOpen === r.id && (
+              <div className="sp-rise" role="group" aria-label={`How often ${r.description} repeats`} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: 10, borderRadius: 18, background: '#F7FAF9' }}>
+                {FREQS.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={f.id === x.id} disabled={working} onClick={() => changeFreq(r, x.id)} style={{ height: 38 }}>{x.label}</button>)}
+                <button type="button" className="sp-chip" aria-pressed={f.id === 'days'} disabled={working} onClick={() => openEdit(r, 'days')} style={{ height: 38 }}>{f.id === 'days' ? f.label : 'Every N days'}</button>
+                <button type="button" className="sp-chip" aria-pressed={f.id === 'average'} disabled={working} onClick={() => openEdit(r, 'average')} style={{ height: 38 }}>{f.id === 'average' ? `Average · ${f.days} days` : 'Average gap'}</button>
+                {!!f.months && (
+                  <div role="group" aria-label={`Which day ${r.description} lands on`} style={{ flex: '1 0 100%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                    <span style={{ flex: '1 0 100%', fontSize: 11, fontWeight: 600, color: '#526663' }}>Lands on</span>
+                    {PAY_RULES.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={ruleOf(r) === x.id} disabled={working} onClick={() => changeRule(r, x.id)} style={{ height: 38 }}>{x.label}</button>)}
+                  </div>
+                )}
               </div>
             )}
+            {canPay && (
+              <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={working} onClick={() => markPaid(r)} aria-label={`Mark ${r.description} ${income ? 'received' : 'paid'}`} style={{ width: '100%', height: 48 }}>
+                <Ico d={P.check} size={15} stroke={2.6} />{working ? 'Saving…' : `${income ? 'Mark received' : 'Mark paid'} · next ${format(payNext(r).next, 'd MMM')}`}
+              </button>
+            )}
+            {r.status === 'paused' && (
+              <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={working} onClick={() => resume(r)} aria-label={`Resume ${r.description}`} style={{ width: '100%', height: 48 }}>
+                <Ico d={PLAY} size={13} stroke={2.4} />{working ? 'Saving…' : `Resume · next ${format(resumeFrom(r, today), 'd MMM')}`}
+              </button>
+            )}
+            {r.status === 'ended' && (
+              <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={working} onClick={() => restart(r)} aria-label={`Start ${r.description} again`} style={{ width: '100%', height: 48 }}>
+                <Ico d={PLAY} size={13} stroke={2.4} />{working ? 'Saving…' : 'Start again'}
+              </button>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: `repeat(${tools.length}, minmax(0, 1fr))`, gap: 6 }}>{tools}</div>
+            {histFor === r.id && <RepeatHistory r={r} seen={seen} m={m} ms={ms} today={today} onLearn={learn} working={working} />}
           </div>
         )}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginLeft: 54 }}>
-          {canPay && (
-            <button type="button" className="sp-btn sp-btn-soft sp-btn-sm" disabled={working} onClick={() => markPaid(r)} aria-label={`Mark ${r.description} ${income ? 'received' : 'paid'}`} style={{ flex: '1 0 100%', justifyContent: 'flex-start' }}>
-              <Ico d={P.check} size={14} stroke={2.6} />{working ? 'Saving…' : `${income ? 'Mark received' : 'Mark paid'} · next ${format(payNext(r).next, 'd MMM')}`}
-            </button>
-          )}
-          {r.status === 'paused' && (
-            <button type="button" className="sp-btn sp-btn-soft sp-btn-sm" disabled={working} onClick={() => resume(r)} aria-label={`Resume ${r.description}`}>
-              <Ico d={PLAY} size={13} stroke={2.4} />{working ? 'Saving…' : `Resume · next ${format(resumeFrom(r, today), 'd MMM')}`}
-            </button>
-          )}
-          {r.status === 'ended' && (
-            <button type="button" className="sp-btn sp-btn-soft sp-btn-sm" disabled={working} onClick={() => restart(r)} aria-label={`Start ${r.description} again`}>
-              <Ico d={PLAY} size={13} stroke={2.4} />{working ? 'Saving…' : 'Start again'}
-            </button>
-          )}
-          {chip(`History${seen.length ? ` · ${seen.length}` : ''}`, CHART, () => setHistFor(histFor === r.id ? null : r.id), { aria: `${r.description} history, ${seen.length} recorded`, expanded: histFor === r.id })}
-          {chip('Edit', P.pencil, () => openEdit(r), { disabled: working, aria: `Edit ${r.description}` })}
-          {live && chip('Pause', PAUSE, () => pause(r), { disabled: working, aria: `Pause ${r.description}` })}
-          {r.status !== 'ended' && chip('End', STOP, () => end(r), { disabled: working, aria: `End ${r.description}` })}
-        </div>
-        {histFor === r.id && <RepeatHistory r={r} seen={seen} m={m} ms={ms} today={today} onLearn={learn} working={working} />}
         {confirm === r.id && (
-          <div className="sp-pop" role="alertdialog" aria-label={`Remove ${r.description}?`} style={{ position: 'absolute', inset: 0, padding: 20, background: 'rgba(4,31,27,.95)', color: '#FFFFFF', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 12 }}>
+          <div className="sp-pop" role="alertdialog" aria-label={`Remove ${r.description}?`} style={{ position: 'absolute', inset: 0, padding: 20, background: 'rgba(4,31,27,.96)', color: '#FFFFFF', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 12 }}>
             <strong style={{ fontSize: 16 }}>Remove {r.description}?</strong>
             <span style={{ fontSize: 13, color: '#C6EEE4' }}>{r.status === 'active' ? 'To stop it for a while, pause or end it instead. ' : ''}Your past entries stay.</span>
             <span style={{ display: 'flex', gap: 8 }}>
@@ -481,28 +518,27 @@ export default function Recurring() {
   const foundCard = (s) => {
     const look = catLook(s.category, categories);
     const income = s.kind === 'income';
+    const doubt = s.sure ? null : s.wanders ? `Gap moves, ${s.gap.low} to ${s.gap.high} days` : s.count < 3 ? 'Seen only twice' : 'Amounts differ a lot';
     return (
-      <article key={s.key} aria-label={`${s.description}, found in your entries`} style={{ padding: 16, borderRadius: 26, background: '#FFFFFF', border: '1px solid #E4DDF7', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-          <span className="sp-ic" style={{ width: 42, height: 42, fontSize: 19, background: look.tint, color: look.ink }}>{look.emoji || <Ico d={look.d} size={19} />}</span>
-          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
-              <strong style={{ fontSize: 16, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.description}</strong>
-              <strong className="sp-money" style={{ fontSize: 16, fontWeight: 700, whiteSpace: 'nowrap', color: income ? '#0B7A5C' : '#0A1F1C' }}>{s.varies ? '≈ ' : ''}{income ? '+' : ''}{ms(s.amount)}</strong>
-            </div>
-            <span style={{ fontSize: 12, color: '#526663' }}>{income ? 'Income' : s.category} · {s.f.every}{s.dayRule === 'last-working-day' ? ' · last working day' : ''}</span>
+      <article role="listitem" key={s.key} aria-label={`${s.description}, found in your entries`} style={{ flex: '0 0 min(286px, 84%)', minWidth: 0, padding: 14, borderRadius: 24, background: '#FFFFFF', border: '1px solid #E4DDF7', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="sp-ic" style={{ width: 38, height: 38, fontSize: 17, background: look.tint, color: look.ink }}>{look.emoji || <Ico d={look.d} size={17} />}</span>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <strong style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.description}</strong>
+            <span style={{ fontSize: 12, color: '#526663', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cap(s.f.every)}{s.dayRule === 'last-working-day' ? ' · last working day' : ''} · {income ? 'Income' : s.category}</span>
           </div>
+          <strong className="sp-money" style={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', color: income ? '#0B7A5C' : '#0A1F1C' }}>{s.varies ? '≈ ' : ''}{income ? '+' : ''}{ms(s.amount)}</strong>
         </div>
         <Seen s={s} m={m} />
-        <div style={{ marginLeft: 54, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: '#526663' }}>
-          <span>Seen {s.count} times{s.varies ? ` · ${ms(s.low)} to ${ms(s.high)}` : ` · ${ms(s.amount)} each`} · next {format(s.next, 'EEE d MMM')}</span>
-          {!s.sure && <span style={{ color: '#7A4700', fontWeight: 500 }}>{s.wanders ? `The gap moves (${s.gap.low} to ${s.gap.high} days), so the next date is a prediction from the average.` : s.count < 3 ? 'Seen only twice, so it may be chance.' : 'The amounts differ a lot, so check it really repeats.'}</span>}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5 }}>
+          <span className="sp-badge" style={{ background: '#EEEAFB', color: '#4B3A9E' }}>Seen {s.count}×{s.varies ? ` · ${ms(s.low)}–${ms(s.high)}` : ''}</span>
+          {doubt && <span className="sp-badge" style={{ background: '#FDF0D5', color: '#7A4700' }}><Ico d={P.info} size={11} stroke={2.6} />{doubt}</span>}
         </div>
-        <div style={{ display: 'flex', gap: 8, marginLeft: 54 }}>
-          <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => openFound(s)} aria-label={`Set up ${s.description}`} style={{ flex: 1 }}>
+        <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+          <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => openFound(s)} aria-label={`Set up ${s.description}`} style={{ flex: 1, height: 44 }}>
             <Ico d={P.repeat} size={14} stroke={2.4} />Set up
           </button>
-          <button type="button" className="sp-btn sp-btn-ghost sp-btn-sm" onClick={() => dismiss(s)} aria-label={`${s.description} is not a repeat`} style={{ flex: 1 }}>
+          <button type="button" className="sp-btn sp-btn-ghost sp-btn-sm" onClick={() => dismiss(s)} aria-label={`${s.description} is not a repeat`} style={{ flex: 1, height: 44 }}>
             <Ico d={P.eyeOff} size={14} stroke={2.2} />Not a repeat
           </button>
         </div>
@@ -510,7 +546,25 @@ export default function Recurring() {
     );
   };
 
+  // Where the month's repeating spend goes: the biggest four, then the rest.
+  const spend = active.filter((r) => kindOf(r) === 'expense').map((r) => ({ r, v: (Number(r.amount) || 0) * perMonthOf(freqFor(r)) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
+  const split = (spend.length > 5 ? [...spend.slice(0, 4), { other: spend.length - 4, v: spend.slice(4).reduce((s, x) => s + x.v, 0) }] : spend).map((x, i) => ({ ...x, color: x.other ? NEUTRAL : SERIES[i] }));
+  const splitTotal = split.reduce((s, x) => s + x.v, 0);
+  const late = active.filter((r) => r.due && daysUntil(r.due) < 0);
+  const lateTotal = late.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const week7 = active.filter((r) => r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 7);
+  const later = active.filter((r) => !r.due || daysUntil(r.due) > 7);
+  const group = (label, list, color) => list.length > 0 && (
+    <div role="group" aria-label={label} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ margin: '18px 8px 2px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, color: color || '#526663' }}>
+        {label}<span style={{ minWidth: 20, height: 20, padding: '0 6px', borderRadius: 999, background: color ? '#FDE4DD' : '#E4EEEB', color: color || '#37524E', fontSize: 11, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{list.length}</span>
+      </div>
+      {list.map(row)}
+    </div>
+  );
+
   const nothing = !tracked.length && !found.length;
+  const next = active.find((r) => r.due && daysUntil(r.due) >= 0);
   return (
     <>
       <div className="sp-topbar">
@@ -521,61 +575,77 @@ export default function Recurring() {
       </div>
       <header className="sp-rise" style={{ padding: '10px 24px 0', fontFamily: 'var(--sp-display)', letterSpacing: '-0.025em' }}>
         <h1 style={{ margin: 0, fontSize: 34, fontWeight: 600 }}>Recurring</h1>
-        <p style={{ margin: 0, fontSize: 20, color: '#6B807C' }}>{active.length ? `About ${ms(perMonth)} a month${perMonthIn > 0 ? ` · ${ms(perMonthIn)} in` : ''}` : 'Bills, subscriptions and income'}</p>
+        <p style={{ margin: 0, fontSize: 20, color: '#6B807C' }}>
+          {tracked.length ? `${active.length} active${paused.length ? ` · ${paused.length} paused` : ''}${next ? ` · next ${format(next.due, 'd MMM')}` : ''}` : 'Bills, subscriptions and income'}
+        </p>
       </header>
       {error && !sheet && <Note tone="error" style={{ margin: '14px 16px 0' }}>{error}</Note>}
 
-      {found.length > 0 && (
-        <section aria-label="Found in your entries" className="sp-rise sp-d1" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '18px 16px 0' }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '0 8px' }}>
-            <span className="sp-ic" style={{ width: 34, height: 34, background: '#EEEAFB', color: FOUND }}><Ico d={P.sparkle} size={16} /></span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <h2 className="sp-h2" style={{ margin: 0, fontSize: 17 }}>Found in your entries · {found.length}</h2>
-              <p style={{ margin: '2px 0 0', fontSize: 12, lineHeight: 1.45, color: '#526663' }}>These look like they repeat. Set up the ones that do; they aren't counted until you do.</p>
-            </div>
-          </div>
-          {shownFound.map(foundCard)}
-          {found.length > 3 && (
-            <button type="button" className="sp-btn sp-btn-ghost sp-btn-sm" onClick={() => setAllFound(!allFound)} aria-expanded={allFound} style={{ alignSelf: 'center' }}>
-              {allFound ? 'Show fewer' : `Show ${found.length - 3} more`}<Ico d={P.down} size={12} stroke={2.6} style={{ transform: allFound ? 'rotate(180deg)' : 'none' }} />
-            </button>
-          )}
-        </section>
-      )}
-
       {active.length > 0 && (
-        <section className="sp-card sp-rise sp-d1" aria-label="Next 7 days">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
-            <h2 className="sp-h2" style={{ margin: 0 }}>Next 7 days</h2>
-            <span style={{ fontSize: 13, color: '#526663', whiteSpace: 'nowrap' }}>{soon.length ? `${ms(soonTotal)} due` : 'Nothing due'}</span>
+        <section className="sp-hero sp-rise sp-d1" aria-label="Recurring summary">
+          <div style={{ padding: '0 12px 16px' }}>
+            <div style={{ fontSize: 12, color: '#C6EEE4' }}>{perMonth > 0 ? 'Repeating spend a month' : 'Repeating income a month'}</div>
+            <div style={{ fontFamily: 'var(--sp-display)', fontSize: 46, lineHeight: 1.08, fontWeight: 600, letterSpacing: '-0.04em' }}>{ms(perMonth > 0 ? perMonth : perMonthIn)}</div>
+            <div style={{ fontSize: 12, color: '#C6EEE4' }}>{ms((perMonth > 0 ? perMonth : perMonthIn) * 12)} a year{perMonth > 0 && perMonthIn > 0 ? ` · ${ms(perMonthIn)} income a month` : ''}</div>
           </div>
-          <div role="list" style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 5, marginTop: 12 }}>
-            {week.map((d) => {
-              const hits = active.filter((r) => r.due && isSameDay(r.due, d));
-              const on = hits.length > 0;
-              return (
-                <div role="listitem" key={dayKey(d)} aria-label={`${format(d, 'EEEE d MMMM')}${on ? `: ${hits.map((r) => r.description).join(', ')}` : ''}`} style={{ padding: '8px 0 6px', borderRadius: 16, background: on ? '#0B3F38' : '#F1F7F5', color: on ? '#FFFFFF' : '#0A1F1C', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-                  <span style={{ fontSize: 10, color: on ? '#C6EEE4' : '#526663' }}>{format(d, 'EEE')}</span>
-                  <strong style={{ fontSize: 16, fontWeight: 600 }}>{format(d, 'd')}</strong>
-                  <span aria-hidden="true" style={{ width: 5, height: 5, borderRadius: 999, background: on ? '#8CF3DA' : 'transparent' }} />
+          <div className="sp-tiles" style={{ marginTop: 0 }}>
+            {split.length > 1 && (
+              <div className="sp-tile" style={{ padding: 14 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#37524E' }}>Where it goes</div>
+                <div role="img" aria-label={`Split of ${ms(perMonth)} a month: ${split.map((x) => `${x.other ? `${x.other} others` : x.r.description} ${ms(x.v)}`).join(', ')}`} className="sp-fillx" style={{ display: 'flex', gap: 2, height: 12, marginTop: 10 }}>
+                  {split.map((x, i) => <span key={i} title={`${x.other ? `${x.other} others` : x.r.description} · ${m(x.v)} a month`} style={{ flex: `${x.v / splitTotal} 1 0`, minWidth: 6, borderRadius: 4, background: x.color }} />)}
                 </div>
-              );
-            })}
-          </div>
-          {soon.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
-              {soon.map((r) => {
-                const d = daysUntil(r.due);
-                return (
-                  <div key={r.id} style={{ minHeight: 48, padding: '0 14px 0 10px', borderRadius: 16, background: '#F6FAF9', display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
-                    <span className="sp-badge" style={{ background: d < 0 ? '#FDE4DD' : '#FDF0D5', color: d < 0 ? '#9F3412' : '#7A4700' }}>{d < 0 ? 'Overdue' : format(r.due, 'd MMM')}</span>
-                    <span style={{ flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.description}</span>
-                    <strong style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{kindOf(r) === 'income' ? '+' : ''}{ms(r.amount)}</strong>
-                  </div>
-                );
-              })}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 4px', marginTop: 8, marginLeft: -6 }}>
+                  {split.map((x, i) => {
+                    const inner = (
+                      <>
+                        <span aria-hidden="true" style={{ flex: 'none', width: 9, height: 9, borderRadius: 3, background: x.color }} />
+                        <span style={{ minWidth: 0, maxWidth: 132, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#37524E' }}>{x.other ? `${x.other} others` : x.r.description}</span>
+                        <strong className="sp-money" style={{ color: '#0A1F1C' }}>{ms(x.v)}</strong>
+                      </>
+                    );
+                    const look = { minHeight: 32, padding: '0 6px', borderRadius: 10, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, background: 'transparent' };
+                    return x.other
+                      ? <span key={i} style={look}>{inner}</span>
+                      : <button key={i} type="button" onClick={() => reveal(x.r.id)} aria-label={`${x.r.description}, ${ms(x.v)} a month. Show it`} style={look}>{inner}</button>;
+                  })}
+                </div>
+              </div>
+            )}
+            <div className="sp-tile" style={{ padding: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: '#37524E' }}>Next 7 days</span>
+                <strong className="sp-money" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{soon.length ? `${ms(soonTotal)} due` : 'Nothing due'}</strong>
+              </div>
+              <div role="list" aria-label="Next 7 days" style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 4, marginTop: 10 }}>
+                {week.map((day, i) => {
+                  const hits = active.filter((r) => r.due && isSameDay(r.due, day));
+                  const on = hits.length > 0;
+                  const label = `${format(day, 'EEEE d MMMM')}${on ? `: ${hits.map((r) => r.description).join(', ')}` : ''}`;
+                  const look = { width: '100%', padding: '7px 0 5px', borderRadius: 14, background: on ? '#0B3F38' : '#F1F7F5', color: on ? '#FFFFFF' : '#0A1F1C', boxShadow: i === 0 && !on ? 'inset 0 0 0 1.5px #0B3F38' : 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 };
+                  const inner = (
+                    <>
+                      <span style={{ fontSize: 10, color: on ? '#C6EEE4' : '#526663' }}>{i === 0 ? 'Today' : format(day, 'EEE')}</span>
+                      <strong style={{ fontSize: 15, fontWeight: 600 }}>{format(day, 'd')}</strong>
+                      <span aria-hidden="true" style={{ display: 'flex', gap: 2, height: 5 }}>{hits.slice(0, 3).map((r) => <span key={r.id} style={{ width: 5, height: 5, borderRadius: 999, background: '#8CF3DA' }} />)}</span>
+                    </>
+                  );
+                  return (
+                    <div role="listitem" key={dayKey(day)} aria-label={label}>
+                      {on ? <button type="button" onClick={() => reveal(hits[0].id)} aria-label={`${label}. Show it`} style={look}>{inner}</button> : <div style={look}>{inner}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+              {late.length > 0 && (
+                <button type="button" onClick={() => reveal(late[0].id)} style={{ marginTop: 10, width: '100%', minHeight: 40, padding: '0 12px', borderRadius: 12, background: '#FDE4DD', color: '#9F3412', display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600 }}>
+                  <Ico d={P.alert} size={14} stroke={2.4} />
+                  <span style={{ flex: 1, textAlign: 'left' }}>{late.length} overdue{lateTotal ? ` · ${ms(lateTotal)}` : ''}</span>
+                  <span style={{ fontSize: 11.5 }}>{late.length === 1 ? late[0].description : 'Show'}</span>
+                </button>
+              )}
             </div>
-          )}
+          </div>
         </section>
       )}
 
@@ -591,21 +661,43 @@ export default function Recurring() {
         </div>
       )}
 
-      {active.length > 0 && <div className="sp-label">Repeating · {active.length}</div>}
-      <section className="sp-stagger" aria-label="Repeating" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '0 16px' }}>
-        {active.map(card)}
-      </section>
+      {active.length > 0 && (
+        <section aria-label="Repeating" className="sp-rise sp-d2" style={{ display: 'flex', flexDirection: 'column', padding: '4px 16px 0' }}>
+          {group('Overdue', late, '#B23C17')}
+          {group('This week', week7)}
+          {group('Later', later)}
+        </section>
+      )}
+
+      {found.length > 0 && (
+        <section aria-label="Found in your entries" className="sp-rise sp-d2" style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: tracked.length ? 26 : 18 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '0 24px' }}>
+            <span className="sp-ic" style={{ width: 32, height: 32, background: '#EEEAFB', color: FOUND }}><Ico d={P.sparkle} size={15} /></span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <h2 className="sp-h2" style={{ margin: 0, fontSize: 16 }}>Found in your entries · {found.length}</h2>
+              <p style={{ margin: '1px 0 0', fontSize: 12, color: '#526663' }}>Not counted until you set them up.</p>
+            </div>
+            {found.length > 1 && <span aria-hidden="true" style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 11.5, fontWeight: 600, color: '#6B807C' }}>Swipe<Ico d={P.chevron} size={11} stroke={2.6} /></span>}
+          </div>
+          <div className="sp-hscroll" role="list" aria-label="Found repeats" style={{ gap: 10, padding: '0 16px 4px', alignItems: 'flex-start' }}>
+            {found.map(foundCard)}
+          </div>
+        </section>
+      )}
+
       {paused.length > 0 && (
-        <>
-          <div className="sp-label">Paused · {paused.length}</div>
-          <section aria-label="Paused" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '0 16px' }}>{paused.map(card)}</section>
-        </>
+        <section aria-label="Paused" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '0 16px' }}>
+          <div style={{ margin: '24px 8px 2px', fontSize: 13, fontWeight: 600, color: '#526663' }}>Paused · {paused.length}</div>
+          {paused.map(row)}
+        </section>
       )}
       {ended.length > 0 && (
-        <>
-          <div className="sp-label">Ended · {ended.length}</div>
-          <section aria-label="Ended" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '0 16px' }}>{ended.map(card)}</section>
-        </>
+        <section aria-label="Ended" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '0 16px' }}>
+          <button type="button" aria-expanded={showEnded} onClick={() => setShowEnded(!showEnded)} style={{ margin: '24px 8px 2px', alignSelf: 'flex-start', minHeight: 32, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#526663', background: 'transparent' }}>
+            Ended · {ended.length}<Ico d={P.down} size={11} stroke={2.6} style={{ transform: showEnded ? 'rotate(180deg)' : 'none', transition: 'transform .3s var(--sp-out)' }} />
+          </button>
+          {(showEnded ? ended : ended.filter((r) => r.id === openId)).map(row)}
+        </section>
       )}
 
       {notRepeats.list.length > 0 && (
@@ -627,9 +719,9 @@ export default function Recurring() {
         </section>
       )}
 
-      {(tracked.length > 0 || found.length > 0) && (
-        <p style={{ margin: '16px 28px 0', fontSize: 12, lineHeight: 1.5, color: '#526663', textAlign: 'center' }}>
-          Mark paid moves an item to its next date; it doesn't add an entry. Everything repeating here, income included, feeds the forecast and After card bills. Paused and ended items don't.
+      {tracked.length > 0 && (
+        <p style={{ margin: '18px 32px 0', fontSize: 11.5, lineHeight: 1.5, color: '#6B807C', textAlign: 'center' }}>
+          Mark paid moves a repeat to its next date; it doesn't add an entry.
         </p>
       )}
       <div className="sp-spacer" />
@@ -644,12 +736,28 @@ export default function Recurring() {
   );
 }
 
+// A ring round a repeat's icon that fills as its date comes: teal, amber in
+// the last three days, red once it's late. Paused and ended ones get a
+// dashed ring.
+function DueRing({ pct, tone, live, on, children }) {
+  const c = tone === 'late' ? '#C2410C' : tone === 'soon' ? '#D97706' : '#0D9488';
+  return (
+    <span style={{ position: 'relative', flex: 'none', width: 48, height: 48, display: 'grid', placeItems: 'center' }}>
+      <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true" style={{ position: 'absolute', inset: 0, transform: 'rotate(-90deg)' }}>
+        <circle cx="24" cy="24" r="22.5" fill="none" stroke={live ? '#E4EEEB' : '#CFDDDA'} strokeWidth="2.5" strokeDasharray={live ? undefined : '2.5 4'} />
+        {live && pct > 0 && <circle cx="24" cy="24" r="22.5" fill="none" stroke={c} strokeWidth="2.5" strokeLinecap="round" pathLength="1" strokeDasharray="1 1" strokeDashoffset={on ? 1 - pct : 1} style={{ transition: 'stroke-dashoffset 1s var(--sp-out), stroke .3s ease' }} />}
+      </svg>
+      {children}
+    </span>
+  );
+}
+
 // The dates a found repeat was seen on, and the next one it points to.
 function Seen({ s, m }) {
   const dots = [...s.seen.slice(-5).map((x) => ({ date: x.date, amount: x.amount, seen: true })), { date: s.next, seen: false }];
   const w = 100 / dots.length;
   return (
-    <div role="list" aria-label={`Seen on ${s.seen.map((x) => format(x.date, 'd MMMM')).join(', ')}`} style={{ position: 'relative', display: 'grid', gridTemplateColumns: `repeat(${dots.length}, minmax(0, 1fr))`, marginLeft: 54 }}>
+    <div role="list" aria-label={`Seen on ${s.seen.map((x) => format(x.date, 'd MMMM')).join(', ')}`} style={{ position: 'relative', display: 'grid', gridTemplateColumns: `repeat(${dots.length}, minmax(0, 1fr))` }}>
       <span aria-hidden="true" style={{ position: 'absolute', top: 6, left: `${w / 2}%`, width: `${w * (dots.length - 2)}%`, height: 2, background: '#C9BFF0' }} />
       <span aria-hidden="true" style={{ position: 'absolute', top: 6, left: `${w * (dots.length - 1.5)}%`, width: `${w}%`, borderTop: '2px dashed #C9BFF0' }} />
       {dots.map((x, i) => (
