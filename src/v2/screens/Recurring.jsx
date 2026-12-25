@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { format, addDays, startOfDay, isSameDay, parseISO } from 'date-fns';
+import { format, addDays, startOfDay, isSameDay, parseISO, differenceInCalendarDays } from 'date-fns';
 import { useApp } from '../../hooks/useAppContext';
 import { BackLink, Ico, Note, Seg, Sheet, Toast } from '../ui/kit';
 import { P } from '../ui/icons';
 import { catLook } from '../lib/look';
 import { money, moneyShort, daysUntil, storedDay, toDate, sameId } from '../lib/finance';
 import {
-  FREQS, PAY_RULES, freqOf, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule,
-  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom,
+  FREQS, PAY_RULES, freqOf, freqFor, daysFreq, daysOf, nearestFreqId, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule,
+  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats,
 } from '../lib/plan';
+import { RepeatChart, SERIES } from '../ui/charts';
 import { useNotRepeats } from '../lib/notRepeats';
 
 // Bills, subscriptions and income that repeat, saved with the classic
@@ -24,7 +25,10 @@ import { useNotRepeats } from '../lib/notRepeats';
 // Paused and ended repeats are left out of reminders, the forecast and pay
 // plans. Income items carry type: 'income', and a monthly item can land on
 // the month's last working day, or the working day before its date (dayRule,
-// payDay). The classic screen ignores all of these fields.
+// payDay). An item can also come every so many days (everyDays), or about
+// every so many days learnt from its entries (gapRule: 'average'), with the
+// nearest standard frequency kept in frequency. Each saved item can show its
+// entries on a chart by date. The classic screen ignores all of these fields.
 const dayKey = (d) => format(d, 'yyyy-MM-dd');
 const isDayString = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const clean = (v) => v.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1').replace(/^(\d*\.\d{0,2}).*$/, '$1');
@@ -35,6 +39,7 @@ const BELL = 'M12 3a6 6 0 0 0-6 6v3.500l-1.700 3h15.400l-1.700-3V9a6 6 0 0 0-6-6
 const PAUSE = 'M9 5.500v13M15 5.500v13';
 const PLAY = 'M8 5.500v13l10-6.500z';
 const STOP = 'M7 7h10v10H7z';
+const CHART = 'M5 20V11M10 20V6M15 20v-8M20 20V9';
 const REMINDER_TITLE = 'Upcoming Recurring Expense';
 const INCOME_TITLE = 'Upcoming recurring income';
 const ARROW_IN = 'M12 5v14M6 13l6 6 6-6';
@@ -61,6 +66,13 @@ export default function Recurring() {
 
   // Saved items, read whether nextDue was stored as a day or a timestamp.
   const tracked = useMemo(() => (recurringTransactions || []).filter(Boolean).map((r) => ({ ...r, due: storedDay(r.nextDue), status: statusOf(r) })), [recurringTransactions]);
+  // The entries recorded for each saved item, oldest first.
+  const history = useMemo(() => {
+    const out = {};
+    tracked.forEach((r) => { try { out[r.id] = entriesOf(r, transactions); } catch (err) { console.error('Spentro: repeat history failed', err); out[r.id] = []; } });
+    return out;
+  }, [tracked, transactions]);
+  const [histFor, setHistFor] = useState(null);
   const byDue = (a, b) => (a.due ? a.due.getTime() : Infinity) - (b.due ? b.due.getTime() : Infinity);
   const active = tracked.filter((r) => r.status === 'active').sort(byDue);
   const paused = tracked.filter((r) => r.status === 'paused').sort(byDue);
@@ -80,8 +92,8 @@ export default function Recurring() {
   const shownFound = allFound ? found : found.slice(0, 3);
   const [showHidden, setShowHidden] = useState(false);
 
-  const perMonth = active.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqOf(r.frequency)), 0);
-  const perMonthIn = active.filter((r) => kindOf(r) === 'income').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqOf(r.frequency)), 0);
+  const perMonth = active.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqFor(r)), 0);
+  const perMonthIn = active.filter((r) => kindOf(r) === 'income').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqFor(r)), 0);
   const week = [...Array(7)].map((_, i) => addDays(today, i));
   const soon = active.filter((r) => r.due && daysUntil(r.due) <= 6);
   const soonTotal = soon.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0), 0);
@@ -126,21 +138,23 @@ export default function Recurring() {
   // ---- The set-up sheet: a new repeat, one found in the entries, or a saved one.
   const [sheet, setSheet] = useState(null);
   const setDraft = (fn) => setSheet((s) => (s ? { ...s, draft: typeof fn === 'function' ? fn(s.draft) : fn } : s));
-  const blank = (type = 'expense') => ({ type, description: '', category: catsFor(type)[0]?.name || categories[0]?.name || 'Other', amount: '', walletId: '', frequency: 'monthly', dayRule: 'same', nextDue: '', howLong: 'open', endsOn: '', times: '12', reminder: type !== 'income' });
+  const blank = (type = 'expense') => ({ type, description: '', category: catsFor(type)[0]?.name || categories[0]?.name || 'Other', amount: '', walletId: '', frequency: 'monthly', everyDays: '28', dayRule: 'same', nextDue: '', howLong: 'open', endsOn: '', times: '12', reminder: type !== 'income' });
   const openNew = (type) => { setError(''); setSheet({ mode: 'new', draft: blank(type) }); };
   const hasWallet = (id) => id != null && id !== '' && (wallets || []).some((w) => w && sameId(w.id, id));
   const openFound = (s) => {
     setError('');
     setSheet({
       mode: 'suggest', key: s.key, sourceId: s.sourceId, found: s,
-      draft: { type: s.kind === 'income' ? 'income' : 'expense', description: s.description, category: s.category || catsFor(s.kind)[0]?.name || 'Other', amount: String(s.amount), walletId: hasWallet(s.walletId) ? String(s.walletId) : '', frequency: s.f.id, dayRule: s.dayRule || 'same', nextDue: dayKey(s.next), howLong: 'open', endsOn: '', times: '12', reminder: s.kind !== 'income' },
+      draft: { type: s.kind === 'income' ? 'income' : 'expense', description: s.description, category: s.category || catsFor(s.kind)[0]?.name || 'Other', amount: String(s.amount), walletId: hasWallet(s.walletId) ? String(s.walletId) : '', frequency: s.f.id, everyDays: String(s.f.days || 28), dayRule: s.dayRule || 'same', nextDue: dayKey(s.next), howLong: 'open', endsOn: '', times: '12', reminder: s.kind !== 'income' },
     });
   };
-  const openEdit = (r) => {
+  const openEdit = (r, choice) => {
     setError('');
+    setFreqOpen(null);
+    const learnt = gapStats((history[r.id] || []).map((x) => x.date));
     setSheet({
       mode: 'edit', id: r.id, item: r,
-      draft: { type: kindOf(r), description: r.description || '', category: r.category || catsFor(kindOf(r))[0]?.name || 'Other', amount: r.amount != null ? String(r.amount) : '', walletId: hasWallet(r.walletId) ? String(r.walletId) : '', frequency: freqOf(r.frequency).id, dayRule: ruleOf(r), nextDue: r.due ? dayKey(r.due) : '', howLong: r.endsOn ? 'until' : 'open', endsOn: isDayString(r.endsOn) ? r.endsOn : '', times: '12', reminder: !!r.reminder },
+      draft: { type: kindOf(r), description: r.description || '', category: r.category || catsFor(kindOf(r))[0]?.name || 'Other', amount: r.amount != null ? String(r.amount) : '', walletId: hasWallet(r.walletId) ? String(r.walletId) : '', frequency: choice || freqFor(r).id, everyDays: String(daysOf(r) || (learnt && learnt.average) || 28), dayRule: ruleOf(r), nextDue: r.due ? dayKey(r.due) : '', howLong: r.endsOn ? 'until' : 'open', endsOn: isDayString(r.endsOn) ? r.endsOn : '', times: '12', reminder: !!r.reminder },
     });
   };
 
@@ -165,6 +179,23 @@ export default function Recurring() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [found, dataLoading]);
 
+  // The dates of the entries behind the sheet's repeat, for an average gap:
+  // a saved one's history, a found one's entries, or entries already named
+  // what is being typed.
+  const sheetSeen = useMemo(() => {
+    if (!sheet) return [];
+    try {
+      if (sheet.mode === 'edit') return (history[sheet.id] || []).map((x) => x.date);
+      const name = sheet.mode === 'suggest' ? sheet.found.description : sheet.draft.description.trim();
+      if (name.length < 3) return [];
+      return entriesOf({ type: sheet.draft.type, description: name, sourceId: sheet.mode === 'suggest' ? sheet.sourceId : null }, transactions).map((x) => x.date);
+    } catch (err) {
+      console.error('Spentro: sheet history failed', err);
+      return [];
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheet && sheet.mode, sheet && sheet.id, sheet && sheet.draft.description, sheet && sheet.draft.type, history, transactions]);
+
   const saveSheet = async (fields) => {
     if (!sheet || busy) return;
     const { mode, id, sourceId, item } = sheet;
@@ -179,7 +210,7 @@ export default function Recurring() {
       }
       setSheet(null);
       const next = parseISO(fields.nextDue);
-      say(mode === 'edit' ? `${fields.description} saved` : `${fields.description} set up`, `${freqOf(fields.frequency).every} · next ${format(next, 'EEE d MMM yyyy')}${fields.endsOn ? ` · ends ${format(parseISO(fields.endsOn), 'd MMM yyyy')}` : ''}`);
+      say(mode === 'edit' ? `${fields.description} saved` : `${fields.description} set up`, `${freqFor(fields).every} · next ${format(next, 'EEE d MMM yyyy')}${fields.endsOn ? ` · ends ${format(parseISO(fields.endsOn), 'd MMM yyyy')}` : ''}`);
     } catch (err) {
       console.error('Spentro: save recurring failed', err);
       setError("Couldn't save it. Check your connection and try again.");
@@ -228,20 +259,39 @@ export default function Recurring() {
     run(r, { endsOn: null, stoppedOn: null, paused: null, pausedOn: null, nextDue: keepAs(next, r.nextDue) }, `${r.description} started again`, `Next ${word(r)} ${format(next, 'EEE d MMM yyyy')} · no end`, was(r));
   };
 
+  // The date after this one is paid. One that comes about every so many days
+  // goes on from when it last came (an entry recorded around now, or today),
+  // by the gap its entries show now.
+  const payNext = (r) => {
+    const f = freqFor(r);
+    if (!f.average || !r.due) {
+      let next = stepOn(startOfDay(r.due), r, 1);
+      while (next < today) next = stepOn(next, r, 1);
+      return { next, f };
+    }
+    const seen = history[r.id] || [];
+    const st = gapStats(seen.map((x) => x.date));
+    const gap = st && st.count >= 2 ? st.average : f.days;
+    const lastSeen = seen.length ? seen[seen.length - 1].date : null;
+    const from = lastSeen && lastSeen <= today && lastSeen >= addDays(startOfDay(r.due), -Math.round(f.days / 2)) ? lastSeen : today;
+    let next = addDays(from, gap);
+    while (next <= today) next = addDays(next, gap);
+    return { next, f, gap, from, learnt: gap !== f.days ? gap : null };
+  };
+
   // Paid: move the due date to the next one, in the format it was saved in.
   const markPaid = async (r) => {
-    let next = stepOn(startOfDay(r.due), r, 1);
-    while (next < today) next = stepOn(next, r, 1);
+    const { next, f, gap, from, learnt } = payNext(r);
     const previous = r.nextDue;
     const value = keepAs(next, previous);
     const income = kindOf(r) === 'income';
     const last = statusOf({ ...r, nextDue: value }) === 'ended';
     setBusy(r.id); setError('');
     try {
-      await updateRecurringTransaction(r.id, { nextDue: value });
-      say(last ? `That was the last ${r.description}` : `${r.description} marked ${income ? 'received' : 'paid'}`, last ? 'It has ended. You can start it again any time.' : `Next ${word(r)} ${format(next, 'd MMM yyyy')}`, async () => {
+      await updateRecurringTransaction(r.id, { nextDue: value, ...(learnt ? { everyDays: learnt } : {}) });
+      say(last ? `That was the last ${r.description}` : `${r.description} marked ${income ? 'received' : 'paid'}`, last ? 'It has ended. You can start it again any time.' : `Next ${word(r)} ${format(next, 'd MMM yyyy')}${f.average ? ` · ${gap} days from ${from.getTime() === today.getTime() ? 'today' : format(from, 'd MMM')}` : ''}`, async () => {
         setToast(null);
-        try { await updateRecurringTransaction(r.id, { nextDue: previous }); say('Undone', `${r.description} is ${word(r)} ${format(r.due, 'd MMM')} again`); } catch (err) { console.error('Spentro: undo failed', err); setError("Couldn't undo. Check your connection and try again."); }
+        try { await updateRecurringTransaction(r.id, { nextDue: previous, ...(learnt ? { everyDays: r.everyDays ?? null } : {}) }); say('Undone', `${r.description} is ${word(r)} ${format(r.due, 'd MMM')} again`); } catch (err) { console.error('Spentro: undo failed', err); setError("Couldn't undo. Check your connection and try again."); }
       });
     } catch (err) {
       console.error('Spentro: mark paid failed', err);
@@ -249,13 +299,25 @@ export default function Recurring() {
     } finally { setBusy(null); }
   };
 
+  // Use the gap the entries show: about every so many days from now on, the
+  // next one that gap after the last entry.
+  const learn = (r, gap) => {
+    const seen = history[r.id] || [];
+    const lastSeen = seen.length ? seen[seen.length - 1].date : null;
+    let next = lastSeen ? addDays(lastSeen, gap) : r.due || addDays(today, gap);
+    while (next < today) next = addDays(next, gap);
+    run(r, { everyDays: gap, gapRule: 'average', frequency: nearestFreqId(gap), dayRule: null, payDay: null, nextDue: keepAs(next, r.nextDue) },
+      `${r.description} comes ${daysFreq(gap, true).every}`, `Next ${word(r)} ${format(next, 'EEE d MMM yyyy')}, learnt from your entries`,
+      { everyDays: r.everyDays ?? null, gapRule: r.gapRule ?? null, frequency: r.frequency || 'monthly', dayRule: r.dayRule ?? null, payDay: r.payDay ?? null, nextDue: r.nextDue ?? null });
+  };
+
   // The open "how often" popover (frequency and which day).
-  const [freqFor, setFreqFor] = useState(null);
+  const [freqOpen, setFreqOpen] = useState(null);
 
   // Which day a monthly item lands on: its date, the month's last working day,
   // or the working day before its date when that is a weekend.
   const changeRule = async (r, id) => {
-    setFreqFor(null);
+    setFreqOpen(null);
     if (id === ruleOf(r)) return;
     const base = r.due ? startOfDay(r.due) : today;
     let updates;
@@ -278,11 +340,11 @@ export default function Recurring() {
 
   // How often an item repeats can change (a bill that moves to every 2 months).
   const changeFreq = async (r, id) => {
-    setFreqFor(null);
-    if (id === (r.frequency || 'monthly')) return;
+    setFreqOpen(null);
+    if (id === freqFor(r).id) return;
     setBusy(r.id); setError('');
     try {
-      await updateRecurringTransaction(r.id, { frequency: id });
+      await updateRecurringTransaction(r.id, { frequency: id, everyDays: null, gapRule: null });
       say(`${r.description} repeats ${freqOf(id).every}`, r.due ? `Next ${format(r.due, 'd MMM')}` : undefined);
     } catch (err) {
       console.error('Spentro: change frequency failed', err);
@@ -315,7 +377,7 @@ export default function Recurring() {
   const walletName = (id) => { const w = id != null && id !== '' ? (wallets || []).find((x) => x && sameId(x.id, id)) : null; return w ? w.name : null; };
 
   const chip = (label, d, onClick, extra = {}) => (
-    <button type="button" className="sp-chip" onClick={onClick} disabled={extra.disabled} aria-label={extra.aria} style={{ height: 36, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+    <button type="button" className="sp-chip" onClick={onClick} disabled={extra.disabled} aria-label={extra.aria} aria-expanded={extra.expanded} style={{ height: 36, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
       <Ico d={d} size={13} stroke={2.4} />{label}
     </button>
   );
@@ -326,7 +388,12 @@ export default function Recurring() {
     const live = r.status === 'active';
     const due = dueText(r);
     const d = r.due ? daysUntil(r.due) : null;
-    const canPay = live && d !== null && d <= 7;
+    const f = freqFor(r);
+    const seen = history[r.id] || [];
+    const lastSeen = seen.length ? seen[seen.length - 1].date : null;
+    // One that comes about every so many days can be marked once it has come.
+    const came = f.average && r.due && lastSeen && lastSeen <= today && lastSeen >= addDays(startOfDay(r.due), -Math.round(f.days / 2));
+    const canPay = live && d !== null && (d <= 7 || came);
     const working = busy === r.id;
     const left = live ? timesLeft(r, r.due) : null;
     const last = endOf(r);
@@ -344,11 +411,11 @@ export default function Recurring() {
             <span style={{ fontSize: 12, color: '#526663' }}>{r.category}{wallet ? ` · ${income ? 'into' : 'from'} ${wallet}` : ''}</span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
               {live ? (
-                <button type="button" className="sp-badge" aria-expanded={freqFor === r.id} aria-label={`Repeats ${freqOf(r.frequency).every}. Change how often`} onClick={() => setFreqFor(freqFor === r.id ? null : r.id)} style={{ background: '#0B3F38', color: '#FFFFFF', border: 0, cursor: 'pointer' }}>
-                  <Ico d={P.repeat} size={11} stroke={2.6} />{freqOf(r.frequency).every}{ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : ''}<Ico d={P.down} size={10} stroke={3} />
+                <button type="button" className="sp-badge" aria-expanded={freqOpen === r.id} aria-label={`Repeats ${f.every}. Change how often`} onClick={() => setFreqOpen(freqOpen === r.id ? null : r.id)} style={{ background: '#0B3F38', color: '#FFFFFF', border: 0, cursor: 'pointer' }}>
+                  <Ico d={P.repeat} size={11} stroke={2.6} />{f.every}{ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : ''}<Ico d={P.down} size={10} stroke={3} />
                 </button>
               ) : (
-                <span className="sp-badge" style={{ background: '#E4ECEA', color: '#37524E' }}><Ico d={P.repeat} size={11} stroke={2.6} />{freqOf(r.frequency).every}{ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : ''}</span>
+                <span className="sp-badge" style={{ background: '#E4ECEA', color: '#37524E' }}><Ico d={P.repeat} size={11} stroke={2.6} />{f.every}{ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : ''}</span>
               )}
               {income && <span className="sp-badge" style={{ background: '#DDF3EC', color: '#075E46' }}><Ico d={ARROW_IN} size={11} stroke={2.8} />Income</span>}
               {live && <span className="sp-badge" style={{ background: due.bg, color: due.fg }}>{due.text}</span>}
@@ -362,10 +429,12 @@ export default function Recurring() {
             <Ico d={P.close} size={16} stroke={2.4} />
           </button>
         </div>
-        {live && freqFor === r.id && (
+        {live && freqOpen === r.id && (
           <div className="sp-rise" role="group" aria-label={`How often ${r.description} repeats`} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginLeft: 54 }}>
-            {FREQS.map((f) => <button key={f.id} type="button" className="sp-chip" aria-pressed={(r.frequency || 'monthly') === f.id} disabled={working} onClick={() => changeFreq(r, f.id)} style={{ height: 38 }}>{f.label}</button>)}
-            {!freqOf(r.frequency).weeks && (
+            {FREQS.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={f.id === x.id} disabled={working} onClick={() => changeFreq(r, x.id)} style={{ height: 38 }}>{x.label}</button>)}
+            <button type="button" className="sp-chip" aria-pressed={f.id === 'days'} disabled={working} onClick={() => openEdit(r, 'days')} style={{ height: 38 }}>{f.id === 'days' ? f.label : 'Every N days'}</button>
+            <button type="button" className="sp-chip" aria-pressed={f.id === 'average'} disabled={working} onClick={() => openEdit(r, 'average')} style={{ height: 38 }}>{f.id === 'average' ? `Average · ${f.days} days` : 'Average gap'}</button>
+            {!!f.months && (
               <div role="group" aria-label={`Which day ${r.description} lands on`} style={{ flex: '1 0 100%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}>
                 <span style={{ flex: '1 0 100%', fontSize: 11, fontWeight: 600, color: '#526663' }}>Lands on</span>
                 {PAY_RULES.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={ruleOf(r) === x.id} disabled={working} onClick={() => changeRule(r, x.id)} style={{ height: 38 }}>{x.label}</button>)}
@@ -376,7 +445,7 @@ export default function Recurring() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginLeft: 54 }}>
           {canPay && (
             <button type="button" className="sp-btn sp-btn-soft sp-btn-sm" disabled={working} onClick={() => markPaid(r)} aria-label={`Mark ${r.description} ${income ? 'received' : 'paid'}`} style={{ flex: '1 0 100%', justifyContent: 'flex-start' }}>
-              <Ico d={P.check} size={14} stroke={2.6} />{working ? 'Saving…' : `${income ? 'Mark received' : 'Mark paid'} · next ${format(stepOn(r.due, r, 1), 'd MMM')}`}
+              <Ico d={P.check} size={14} stroke={2.6} />{working ? 'Saving…' : `${income ? 'Mark received' : 'Mark paid'} · next ${format(payNext(r).next, 'd MMM')}`}
             </button>
           )}
           {r.status === 'paused' && (
@@ -389,10 +458,12 @@ export default function Recurring() {
               <Ico d={PLAY} size={13} stroke={2.4} />{working ? 'Saving…' : 'Start again'}
             </button>
           )}
+          {chip(`History${seen.length ? ` · ${seen.length}` : ''}`, CHART, () => setHistFor(histFor === r.id ? null : r.id), { aria: `${r.description} history, ${seen.length} recorded`, expanded: histFor === r.id })}
           {chip('Edit', P.pencil, () => openEdit(r), { disabled: working, aria: `Edit ${r.description}` })}
           {live && chip('Pause', PAUSE, () => pause(r), { disabled: working, aria: `Pause ${r.description}` })}
           {r.status !== 'ended' && chip('End', STOP, () => end(r), { disabled: working, aria: `End ${r.description}` })}
         </div>
+        {histFor === r.id && <RepeatHistory r={r} seen={seen} m={m} ms={ms} today={today} onLearn={learn} working={working} />}
         {confirm === r.id && (
           <div className="sp-pop" role="alertdialog" aria-label={`Remove ${r.description}?`} style={{ position: 'absolute', inset: 0, padding: 20, background: 'rgba(4,31,27,.95)', color: '#FFFFFF', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 12 }}>
             <strong style={{ fontSize: 16 }}>Remove {r.description}?</strong>
@@ -425,7 +496,7 @@ export default function Recurring() {
         <Seen s={s} m={m} />
         <div style={{ marginLeft: 54, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: '#526663' }}>
           <span>Seen {s.count} times{s.varies ? ` · ${ms(s.low)} to ${ms(s.high)}` : ` · ${ms(s.amount)} each`} · next {format(s.next, 'EEE d MMM')}</span>
-          {!s.sure && <span style={{ color: '#7A4700', fontWeight: 500 }}>{s.count < 3 ? 'Seen only twice, so it may be chance.' : 'The amounts differ a lot, so check it really repeats.'}</span>}
+          {!s.sure && <span style={{ color: '#7A4700', fontWeight: 500 }}>{s.wanders ? `The gap moves (${s.gap.low} to ${s.gap.high} days), so the next date is a prediction from the average.` : s.count < 3 ? 'Seen only twice, so it may be chance.' : 'The amounts differ a lot, so check it really repeats.'}</span>}
         </div>
         <div style={{ display: 'flex', gap: 8, marginLeft: 54 }}>
           <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => openFound(s)} aria-label={`Set up ${s.description}`} style={{ flex: 1 }}>
@@ -565,7 +636,7 @@ export default function Recurring() {
       {sheet && (
         <RepeatSheet
           sheet={sheet} setDraft={setDraft} onClose={() => { setSheet(null); setError(''); }} onSave={saveSheet}
-          busy={busy === 'sheet'} error={error} cats={catsFor(sheet.draft.type)} catsFor={catsFor} wallets={wallets} m={m} today={today}
+          busy={busy === 'sheet'} error={error} cats={catsFor(sheet.draft.type)} catsFor={catsFor} wallets={wallets} m={m} today={today} seen={sheetSeen}
         />
       )}
       {toast && <Toast key={toast.at} title={toast.title} detail={toast.detail} action={toast.undo ? 'Undo' : undefined} onAction={toast.undo} />}
@@ -593,13 +664,20 @@ function Seen({ s, m }) {
 }
 
 // How often, which day and how long a repeat runs, with the dates it gives.
-function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, catsFor, wallets, m, today }) {
+function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, catsFor, wallets, m, today, seen = [] }) {
   const { mode, draft: d, found } = sheet;
-  const f = freqOf(d.frequency);
-  const rule = f.weeks ? 'same' : d.dayRule || 'same';
+  // Every N days takes the gap typed; an average gap takes the one the
+  // entries show (or the gap typed until there are entries).
+  const custom = d.frequency === 'days' || d.frequency === 'average';
+  const learnt = gapStats(seen);
+  const typed = Math.round(Number(d.everyDays));
+  const gap = d.frequency === 'average' && learnt ? learnt.average : typed;
+  const gapOk = gap >= 2 && gap <= 400;
+  const f = custom ? daysFreq(gapOk ? gap : 28, d.frequency === 'average') : freqOf(d.frequency);
+  const rule = f.months ? d.dayRule || 'same' : 'same';
   const picked = isDayString(d.nextDue) ? parseISO(d.nextDue) : null;
-  const base = picked || (rule === 'same' ? addDays(today, 30) : today);
-  const ruled = { frequency: f.id, dayRule: rule, ...(rule === 'working-day-before' ? { payDay: base.getDate() } : {}) };
+  const base = picked || (rule === 'same' ? addDays(today, custom ? f.days : 30) : today);
+  const ruled = { frequency: custom ? nearestFreqId(f.days) : f.id, dayRule: rule, ...(custom ? { everyDays: f.days, gapRule: f.average ? 'average' : null } : {}), ...(rule === 'working-day-before' ? { payDay: base.getDate() } : {}) };
   // A saved item can stay overdue; anything new starts from today.
   const from = mode === 'edit' && picked && picked < today ? startOfDay(picked) : today;
   const first = rule === 'same' ? startOfDay(base) : nearestOnRule(base, ruled, from);
@@ -608,8 +686,8 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
   const until = isDayString(d.endsOn) ? parseISO(d.endsOn) : null;
   let endsOn = null;
   let count = null;
-  let problem = '';
-  if (d.howLong === 'times') {
+  let problem = custom && !gapOk ? 'Enter a gap of 2 to 400 days.' : '';
+  if (problem) { /* the gap comes first */ } else if (d.howLong === 'times') {
     if (times < 1) problem = 'Enter how many times it comes.';
     else { endsOn = dayKey(nthOn(first, ruled, times - 1)); count = times; }
   } else if (d.howLong === 'until') {
@@ -622,12 +700,23 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
   const valid = d.description.trim() !== '' && amount > 0 && !problem;
   const income = d.type === 'income';
   const setType = (type) => setDraft((x) => (x.type === type ? x : { ...x, type, category: catsFor(type)[0]?.name || x.category, reminder: type !== 'income' }));
+  // From the last entry, the next date at this gap that's still to come.
+  const after = (n) => { const last = seen.length ? seen[seen.length - 1] : null; if (!last || !(n >= 2)) return null; let x = addDays(last, n); while (x < today) x = addDays(x, n); return x; };
+  const pickFreq = (id) => setDraft((x) => {
+    const y = { ...x, frequency: id };
+    const n = id === 'average' && learnt ? learnt.average : Math.round(Number(x.everyDays));
+    if (id === 'average' && learnt) y.everyDays = String(learnt.average);
+    const next = (id === 'average' || id === 'days') && x.frequency !== id ? after(n) : null;
+    if (next) y.nextDue = dayKey(next);
+    return y;
+  });
   const pickRule = (id) => setDraft((x) => (id === 'last-working-day' && !x.nextDue ? { ...x, dayRule: id, nextDue: dayKey(nearestOnRule(today, { frequency: x.frequency, dayRule: id }, today)) } : { ...x, dayRule: id }));
   const submit = (e) => {
     e.preventDefault();
     if (!valid || busy) return;
     onSave({
-      type: income ? 'income' : 'expense', description: d.description.trim(), amount, category: d.category, frequency: f.id, nextDue: dayKey(first), reminder: !!d.reminder,
+      type: income ? 'income' : 'expense', description: d.description.trim(), amount, category: d.category, frequency: custom ? nearestFreqId(f.days) : f.id, nextDue: dayKey(first), reminder: !!d.reminder,
+      everyDays: custom ? f.days : null, gapRule: custom && f.average ? 'average' : null,
       dayRule: rule === 'same' ? null : rule, payDay: rule === 'working-day-before' ? base.getDate() : null,
       walletId: d.walletId ? String(d.walletId) : null, endsOn,
     });
@@ -659,10 +748,35 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
         )}
         <div className="sp-field">How often
           <div role="group" aria-label="How often" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {FREQS.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={f.id === x.id} onClick={() => setDraft({ ...d, frequency: x.id })} style={{ height: 40 }}>{x.label}</button>)}
+            {FREQS.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={d.frequency === x.id} onClick={() => pickFreq(x.id)} style={{ height: 40 }}>{x.label}</button>)}
+            <button type="button" className="sp-chip" aria-pressed={d.frequency === 'days'} onClick={() => pickFreq('days')} style={{ height: 40 }}>Every N days</button>
+            <button type="button" className="sp-chip" aria-pressed={d.frequency === 'average'} onClick={() => pickFreq('average')} style={{ height: 40 }}>Average gap</button>
           </div>
+          {d.frequency === 'days' && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 }}>
+              <span style={{ fontSize: 13, fontWeight: 500, color: '#37524E' }}>Every</span>
+              <input className="sp-input" type="text" inputMode="numeric" aria-label="Days between" value={d.everyDays} onChange={(e) => setDraft({ ...d, everyDays: e.target.value.replace(/\D/g, '').slice(0, 3) })} style={{ width: 72, textAlign: 'center' }} />
+              <span style={{ fontSize: 13, fontWeight: 500, color: '#37524E', marginRight: 4 }}>days</span>
+              {[14, 28, 56, 84, 90].map((n) => <button key={n} type="button" className="sp-chip" aria-pressed={typed === n} onClick={() => setDraft({ ...d, everyDays: String(n) })} style={{ height: 38, padding: '0 12px' }}>{n}</button>)}
+              <span className="sp-help" style={{ flex: '1 0 100%' }}>A fixed gap, such as a 28-day phone recharge.</span>
+            </div>
+          )}
+          {d.frequency === 'average' && (
+            learnt ? (
+              <div style={{ padding: '12px 14px', borderRadius: 16, background: '#EEEAFB', color: '#3B2E85', fontSize: 12.5, lineHeight: 1.5, fontWeight: 500 }}>
+                From your {learnt.count + 1} entries it comes about every <strong>{learnt.average} days</strong> ({learnt.low} to {learnt.high}). The next date is predicted from the last one, and the gap is learnt again each time you mark it {income ? 'received' : 'paid'}.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                <span style={{ fontSize: 13, fontWeight: 500, color: '#37524E' }}>Start at about</span>
+                <input className="sp-input" type="text" inputMode="numeric" aria-label="Days between" value={d.everyDays} onChange={(e) => setDraft({ ...d, everyDays: e.target.value.replace(/\D/g, '').slice(0, 3) })} style={{ width: 72, textAlign: 'center' }} />
+                <span style={{ fontSize: 13, fontWeight: 500, color: '#37524E' }}>days</span>
+                <span className="sp-help" style={{ flex: '1 0 100%' }}>No entries named this yet. Once you record a few, the gap is learnt from them, such as a gas refill or a power bill whose date moves.</span>
+              </div>
+            )
+          )}
         </div>
-        {!f.weeks && (
+        {!!f.months && (
           <div className="sp-field">Lands on
             <div role="group" aria-label="Lands on" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {PAY_RULES.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={rule === x.id} onClick={() => pickRule(x.id)} style={{ height: 40 }}>{x.label}</button>)}
@@ -672,7 +786,7 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
         )}
         <label className="sp-field">{rule === 'last-working-day' ? 'Month it is next expected' : rule === 'working-day-before' ? 'Its usual date' : income ? 'Next expected on' : 'Next due date'}
           <input className="sp-input" type="date" value={d.nextDue} onChange={(e) => setDraft({ ...d, nextDue: e.target.value })} style={{ paddingRight: 8 }} />
-          <span className="sp-help">{picked || rule !== 'same' ? <>Next on <strong>{format(first, 'EEEE d MMM yyyy')}</strong>{moved ? ', moved from the date picked' : ''}.</> : 'Leave empty for 30 days from today.'}</span>
+          <span className="sp-help">{picked || rule !== 'same' ? <>Next on <strong>{format(first, 'EEEE d MMM yyyy')}</strong>{moved ? ', moved from the date picked' : ''}.</> : `Leave empty for ${custom ? f.days : 30} days from today.`}</span>
         </label>
         <div className="sp-field">How long
           <Seg label="How long" value={d.howLong} onChange={(id) => setDraft({ ...d, howLong: id, endsOn: id === 'until' && !d.endsOn ? dayKey(nthOn(first, ruled, 11)) : d.endsOn })} options={HOW_LONG} />
@@ -712,5 +826,83 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
         </div>
       </form>
     </Sheet>
+  );
+}
+
+// Every time a repeat was paid or received, on a chart by date with the gaps
+// between, the next dates it is expected on, and the list of them.
+function RepeatHistory({ r, seen, m, ms, today, onLearn, working }) {
+  const [all, setAll] = useState(false);
+  const income = kindOf(r) === 'income';
+  const verb = income ? 'Received' : 'Paid';
+  const f = freqFor(r);
+  const st = gapStats(seen.map((x) => x.date));
+  const last = seen.length ? seen[seen.length - 1].date : null;
+  const live = r.status === 'active';
+  const coming = live && r.due ? [0, 1, 2, 3].map((k) => nthOn(r.due, r, k)).filter((x) => !last || x > last).slice(0, 2) : [];
+  const shown = seen.slice(-24);
+  const lead = seen.length - shown.length;
+  const label = (x) => ({ label: format(x, 'EEE d MMM yyyy'), tick: format(x, 'd MMM'), year: format(x, 'yyyy') });
+  const points = [
+    ...shown.map((x, i) => ({ key: `p${x.date.getTime()}`, time: x.date.getTime(), amount: x.amount, gap: i ? differenceInCalendarDays(x.date, shown[i - 1].date) : lead ? differenceInCalendarDays(x.date, seen[lead - 1].date) : 0, ...label(x.date) })),
+    ...coming.map((x, k) => ({ key: `e${k}`, time: x.getTime(), amount: Number(r.amount) || 0, expected: true, gap: k ? differenceInCalendarDays(x, coming[k - 1]) : last ? differenceInCalendarDays(x, last) : 0, ...label(x) })),
+  ];
+  const total = seen.reduce((a, x) => a + x.amount, 0);
+  const each = seen.length ? total / seen.length : 0;
+  // A gap the entries show that the schedule doesn't follow.
+  const sched = f.days || (f.weeks ? f.weeks * 7 : f.months * 30.44);
+  let tip = null;
+  if (st && f.average && st.average !== f.days) tip = { text: `Your entries now come about every ${st.average} days; this repeat still uses ${f.days}.`, action: `Use ${st.average} days` };
+  else if (st && !f.average && st.count >= 2 && Math.abs(st.average - sched) > Math.max(3, sched * 0.2)) tip = { text: `Your entries come about every ${st.average} days, not ${f.every}.`, action: 'Use the average gap' };
+  const rows = [...seen].reverse().map((x, i, arr) => ({ ...x, gap: i < arr.length - 1 ? differenceInCalendarDays(x.date, arr[i + 1].date) : null }));
+  const list = all ? rows : rows.slice(0, 5);
+  return (
+    <div className="sp-rise" aria-label={`${r.description} history`} style={{ marginTop: 2, padding: 14, borderRadius: 20, background: '#F7FAF9', border: '1px solid #E4EEEB', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {seen.length === 0 ? (
+        <span style={{ fontSize: 12.5, lineHeight: 1.5, color: '#526663' }}>No entries named "{r.description}" yet. When you record one with this name, it shows here by date{coming.length ? `, next to the next ${income ? 'expected' : 'due'} date` : ''}.</span>
+      ) : (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+            {[
+              { k: verb, v: `${seen.length}×`, sub: `since ${format(seen[0].date, 'MMM yyyy')}` },
+              { k: 'In all', v: ms(total), sub: `${ms(each)} each` },
+              { k: 'Gap', v: st ? `${st.average} days` : '–', sub: st ? (st.low !== st.high ? `${st.low} to ${st.high} days` : st.gaps.slice(-8).length > st.count ? 'usually' : 'every time') : 'needs 2 entries' },
+            ].map((t) => (
+              <div key={t.k} style={{ padding: '9px 10px', borderRadius: 14, background: '#FFFFFF', border: '1px solid #E4EEEB', minWidth: 0 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 600, color: '#526663' }}>{t.k}</div>
+                <strong className="sp-money" style={{ display: 'block', fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.v}</strong>
+                <div style={{ fontSize: 10.5, lineHeight: 1.3, color: '#526663' }}>{t.sub}</div>
+              </div>
+            ))}
+          </div>
+          <RepeatChart points={points} format={m} average={seen.length >= 2 ? each : null} color={SERIES[0]} verb={verb} label={`${r.description}: ${seen.length} ${income ? 'received' : 'paid'} by date${coming.length ? ', and the next expected' : ''}`} />
+          <div aria-hidden="true" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 11, color: '#526663' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: SERIES[0] }} />{verb}</span>
+            {coming.length > 0 && <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 10, height: 10, borderRadius: 3, border: `1.5px dashed ${SERIES[0]}`, background: 'repeating-linear-gradient(135deg, rgba(13,148,136,.45) 0 1.5px, rgba(13,148,136,.1) 1.5px 4px)' }} />Expected</span>}
+            {seen.length >= 2 && <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, borderTop: '1.5px dashed #6B807C' }} />Average amount</span>}
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><strong style={{ fontSize: 10, color: '#37524E' }}>{st ? st.average : 30}d</strong>days between</span>
+          </div>
+          {tip && (
+            <div style={{ padding: '10px 12px', borderRadius: 14, background: '#EEEAFB', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <span style={{ flex: '1 1 180px', fontSize: 12, lineHeight: 1.45, color: '#3B2E85', fontWeight: 500 }}>{tip.text}</span>
+              <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={working} onClick={() => onLearn(r, st.average)} style={{ height: 38 }}>{tip.action}</button>
+            </div>
+          )}
+          {!tip && f.average && <span style={{ fontSize: 12, color: '#526663' }}>The gap is learnt from these entries each time you mark it {income ? 'received' : 'paid'}.</span>}
+          <div role="list" aria-label={`${r.description} entries`} style={{ display: 'flex', flexDirection: 'column' }}>
+            {list.map((x) => (
+              <div role="listitem" key={x.date.getTime()} style={{ minHeight: 40, display: 'flex', alignItems: 'center', gap: 10, borderBottom: '1px solid #EAF1EF', fontSize: 12.5 }}>
+                <span style={{ flex: 1, minWidth: 0, color: '#0A1F1C', fontWeight: 500 }}>{format(x.date, 'EEE d MMM yyyy')}</span>
+                {x.gap !== null && <span style={{ fontSize: 11, color: '#526663', whiteSpace: 'nowrap' }}>{x.gap} days after</span>}
+                <strong className="sp-money" style={{ minWidth: 76, textAlign: 'right', whiteSpace: 'nowrap', color: income ? '#0B7A5C' : '#0A1F1C' }}>{income ? '+' : ''}{m(x.amount)}</strong>
+              </div>
+            ))}
+          </div>
+          {rows.length > 5 && (
+            <button type="button" className="sp-btn sp-btn-ghost sp-btn-sm" onClick={() => setAll(!all)} aria-expanded={all} style={{ alignSelf: 'center', height: 38 }}>{all ? 'Show fewer' : `Show all ${rows.length}`}</button>
+          )}
+        </>
+      )}
+    </div>
   );
 }

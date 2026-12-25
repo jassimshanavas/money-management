@@ -5,7 +5,7 @@ import { Link, navigate } from '../router';
 import { BackLink, Ico, Note, WAVE } from '../ui/kit';
 import { P } from '../ui/icons';
 import { money, moneyShort } from '../lib/finance';
-import { freqOf, ruleOf, ruleLabel, suggestRepeats, kindOf, statusOf } from '../lib/plan';
+import { freqFor, ruleOf, ruleLabel, suggestRepeats, kindOf, statusOf } from '../lib/plan';
 import { useNotRepeats } from '../lib/notRepeats';
 import { paydays } from '../lib/payday';
 import { PaydayChart, SERIES } from '../ui/charts';
@@ -167,7 +167,7 @@ export default function Payday() {
       <section className="sp-card sp-rise sp-d2" aria-label="Pay by pay" style={{ padding: '18px 14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div>
           <h2 className="sp-h2" style={{ margin: 0 }}>Pay by pay</h2>
-          <div style={{ fontSize: 12, color: '#526663' }}>{pay.description || 'Salary'} · {ms(pay.amount)} {freqOf(pay.frequency).every}{rule !== 'same' ? `, on the ${ruleLabel(pay).toLowerCase()}` : ''}</div>
+          <div style={{ fontSize: 12, color: '#526663' }}>{pay.description || 'Salary'} · {ms(pay.amount)} {freqFor(pay).every}{rule !== 'same' ? `, on the ${ruleLabel(pay).toLowerCase()}` : ''}</div>
         </div>
         <PaydayChart points={chartPoints} selected={index} onSelect={(i) => setPicked(windows[i].key)} format={m} label={`Card bills and what is left from the next ${windows.length} pays`} colors={{ bills: BILLS, left: LEFT }} />
         <div aria-label="Legend" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px', fontSize: 12, color: '#37524E' }}>

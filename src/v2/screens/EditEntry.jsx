@@ -77,7 +77,7 @@ export default function EditEntry({ entry, onClose }) {
       const item = repeat === 'none' ? null : repeatFromEntry({ type: f.type, description: f.description, category: f.category, amount: num, date: f.date, frequency: repeat, walletId: f.walletId, sourceId: entry.id });
       if (repeat === 'none' && linked) await deleteRecurringTransaction(linked.id);
       else if (item && !linked) await addRecurringTransaction(item);
-      else if (item && linked && repeat !== was) await updateRecurringTransaction(linked.id, { frequency: item.frequency, nextDue: item.nextDue });
+      else if (item && linked && repeat !== was) await updateRecurringTransaction(linked.id, { frequency: item.frequency, nextDue: item.nextDue, ...(linked.everyDays != null ? { everyDays: null, gapRule: null } : {}) });
       setSaved(true);
     } catch (err) {
       console.error('Spentro: repeat save failed', err);

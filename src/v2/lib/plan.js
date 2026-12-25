@@ -16,6 +16,12 @@ import { storedDay, toDate } from './finance';
 // when that is a weekend). nextDue is always saved as the real date, so the
 // classic screen still shows the right day.
 //
+// A repeat can also come every so many days (everyDays, such as 28 for a
+// phone recharge), or about every so many days, learnt from its entries
+// (gapRule: 'average', for a gas refill or a power bill whose date moves).
+// frequency then keeps the nearest standard value, so the classic screen
+// still shows something sensible.
+//
 // A repeat can also be paused (paused: true, pausedOn) or have an end:
 // endsOn is the last day it can land on, so it has ended once its next date
 // is after that; stoppedOn says the person ended it early. The classic screen
@@ -31,8 +37,18 @@ export const FREQS = [
 ];
 const BY_ID = Object.fromEntries(FREQS.map((f) => [f.id, f]));
 export const freqOf = (id) => BY_ID[id] || BY_ID.monthly;
-export const perMonth = (f) => (f.weeks ? 52 / 12 / f.weeks : 1 / f.months);
-export const step = (date, f, n = 1) => (f.weeks ? addWeeks(date, n * f.weeks) : addMonths(date, n * f.months));
+// A gap in days, as a frequency.
+export const daysFreq = (n, average = false) => ({ id: average ? 'average' : 'days', days: n, average, label: average ? `About every ${n} days` : `Every ${n} days`, short: `${n} days`, every: average ? `about every ${n} days` : `every ${n} days` });
+export const daysOf = (r) => { const n = Math.round(Number(r && r.everyDays)); return n >= 2 && n <= 400 ? n : null; };
+// An item's frequency: its own gap in days when it has one.
+export function freqFor(r) {
+  const n = daysOf(r);
+  return n ? daysFreq(n, r.gapRule === 'average') : freqOf(r && r.frequency);
+}
+// The standard frequency nearest a gap in days (saved as frequency).
+export const nearestFreqId = (n) => (n <= 10 ? 'weekly' : n <= 45 ? 'monthly' : n <= 75 ? 'bimonthly' : n <= 135 ? 'quarterly' : n <= 270 ? 'halfyearly' : 'yearly');
+export const perMonth = (f) => (f.days ? 30.4375 / f.days : f.weeks ? 52 / 12 / f.weeks : 1 / f.months);
+export const step = (date, f, n = 1) => (f.days ? addDays(date, n * f.days) : f.weeks ? addWeeks(date, n * f.weeks) : addMonths(date, n * f.months));
 export const kindOf = (r) => (r && r.type === 'income' ? 'income' : 'expense');
 export const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 export const dayKey = (d) => format(d, 'yyyy-MM-dd');
@@ -44,7 +60,7 @@ export const PAY_RULES = [
   { id: 'last-working-day', label: 'Last working day', hint: 'The last weekday (Mon–Fri) of the month' },
   { id: 'working-day-before', label: 'Working day before', hint: 'On its date, or the Friday before when that is a weekend' },
 ];
-export const ruleOf = (r) => (r && !freqOf(r.frequency).weeks && PAY_RULES.some((x) => x.id === r.dayRule) ? r.dayRule : 'same');
+export const ruleOf = (r) => { const f = r ? freqFor(r) : null; return f && f.months && PAY_RULES.some((x) => x.id === r.dayRule) ? r.dayRule : 'same'; };
 export const ruleLabel = (r) => PAY_RULES.find((x) => x.id === ruleOf(r)).label;
 const isWeekend = (d) => d.getDay() === 0 || d.getDay() === 6;
 const weekdayOnOrBefore = (d) => { let x = startOfDay(d); while (isWeekend(x)) x = addDays(x, -1); return x; };
@@ -61,7 +77,7 @@ export function onRule(d, r) {
   return d;
 }
 // The occurrence n steps after `date` (an occurrence of r), by r's rule.
-export const stepOn = (date, r, n = 1) => onRule(step(date, freqOf(r && r.frequency), n), r);
+export const stepOn = (date, r, n = 1) => onRule(step(date, freqFor(r), n), r);
 // A repeat's state: 'active', 'paused' (no dates until it is resumed) or
 // 'ended' (its next date is after its last day).
 const dayOnly = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? parseISO(v) : null);
@@ -94,7 +110,42 @@ export function resumeFrom(r, from) {
   const start = startOfDay(from);
   if (!due) return start;
   const d = startOfDay(due);
-  return d >= start ? d : nextFrom(d, freqOf(r.frequency), start, r);
+  return d >= start ? d : nextFrom(d, freqFor(r), start, r);
+}
+
+// The entries recorded for a repeat: the one it was set up from and others of
+// the same kind and name (month names and numbers aside). Entries on one day
+// are one occurrence. Oldest first: [{ date, amount, entries }].
+export function entriesOf(r, transactions) {
+  if (!r || (!norm(r.description) && r.sourceId == null)) return [];
+  const kind = kindOf(r);
+  const byDay = new Map();
+  (transactions || []).forEach((t) => {
+    if (!t || t.isEmiConverted || NOT_A_REPEAT.test(t.tag || '')) return;
+    if (kind === 'income' ? !isIncome(t) : !isSpend(t)) return;
+    if (!(r.sourceId != null && String(t.id) === String(r.sourceId)) && !sameName(t.description, r.description)) return;
+    const d = whenOf(t);
+    if (!d) return;
+    const day = startOfDay(d);
+    const k = day.getTime();
+    const at = byDay.get(k) || { date: day, amount: 0, entries: [] };
+    at.amount += Number(t.amount) || 0;
+    at.entries.push(t);
+    byDay.set(k, at);
+  });
+  return [...byDay.values()].sort((a, b) => a.date - b.date);
+}
+// The gaps in days between dates (oldest first), and their average over the
+// last eight. A gap far longer than usual (a time not recorded) is left out
+// of the average.
+export function gapStats(dates) {
+  const gaps = (dates || []).slice(1).map((d, i) => differenceInCalendarDays(d, dates[i])).filter((g) => g > 0);
+  if (!gaps.length) return null;
+  const recent = gaps.slice(-8);
+  const mid = [...recent].sort((a, b) => a - b)[Math.floor((recent.length - 1) / 2)];
+  const kept = recent.filter((g) => g <= mid * 1.8);
+  const use = kept.length ? kept : recent;
+  return { gaps, average: Math.round(use.reduce((a, g) => a + g, 0) / use.length), low: Math.min(...use), high: Math.max(...use), count: use.length };
 }
 
 // A rule the dates themselves show: every one on its month's last working day.
@@ -133,9 +184,9 @@ const NOT_A_REPEAT = /^(bill-payment|emi-)/;
 export function occurrencesIn(anchor, f, start, end, r) {
   const out = [];
   const a = startOfDay(anchor);
-  let n = f.weeks
-    ? Math.floor(differenceInCalendarDays(start, a) / (7 * f.weeks)) - 1
-    : Math.floor(differenceInCalendarMonths(start, a) / f.months) - 2;
+  let n = f.days ? Math.floor(differenceInCalendarDays(start, a) / f.days) - 1
+    : f.weeks ? Math.floor(differenceInCalendarDays(start, a) / (7 * f.weeks)) - 1
+      : Math.floor(differenceInCalendarMonths(start, a) / f.months) - 2;
   for (let guard = 0; guard < 80; guard++, n++) {
     const nominal = step(a, f, n);
     if (nominal > addDays(end, 31)) break;
@@ -152,7 +203,7 @@ export function nearestOnRule(base, r, from) {
   const b = startOfDay(base);
   const start = startOfDay(from);
   const near = [-1, 0, 1].map((k) => onRule(addMonths(b, k), r)).filter((d) => d >= start);
-  if (!near.length) return nextFrom(b, freqOf(r && r.frequency), start, r);
+  if (!near.length) return nextFrom(b, freqFor(r), start, r);
   return near.sort((x, y) => Math.abs(x - b) - Math.abs(y - b))[0];
 }
 
@@ -205,7 +256,7 @@ export function monthPlan({ transactions = [], recurring = [], emiLoans = [], bu
   // Repeating items and their occurrences this month.
   // A paused item adds nothing; one with an end adds nothing after it.
   const items = (recurring || []).filter((r) => r && (Number(r.amount) || 0) > 0 && !r.paused).map((r) => {
-    const f = freqOf(r.frequency);
+    const f = freqFor(r);
     const due = storedDay(r.nextDue);
     const anchor = due ? startOfDay(due) : null;
     const stop = endOf(r);
@@ -355,8 +406,23 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
     const gaps = recent.slice(1).map((x, i) => differenceInCalendarDays(x.d, recent[i].d));
     const mid = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
     const band = GAPS.find((g) => mid >= g.lo && mid <= g.hi);
-    if (!band || gaps.some((g) => Math.abs(g - mid) > Math.max(3, mid * 0.25))) return;
-    const f = BY_ID[band.f];
+    // A month apart but on a drifting date at a fixed gap (a 28-day recharge)
+    // is every so many days. Steady gaps that fit no calendar step, or ones
+    // that wander (a gas refill), are about every so many days, on average.
+    const dom = (d) => (d.getDate() >= 28 ? 30 : d.getDate());
+    const sameDate = recent.every((x) => Math.abs(dom(x.d) - dom(recent[recent.length - 1].d)) <= 2);
+    const steady = gaps.every((g) => Math.abs(g - mid) <= Math.max(2, mid * 0.06));
+    const fits = band && gaps.every((g) => Math.abs(g - mid) <= Math.max(3, mid * 0.25));
+    let f = null;
+    let wanders = false;
+    if (band && band.f === 'monthly' && steady && gaps.length >= 2 && !sameDate) f = daysFreq(mid);
+    else if (fits) f = BY_ID[band.f];
+    else if (gaps.length >= 2 && steady && mid >= 4 && mid <= 200) f = daysFreq(mid);
+    else if (gaps.length >= 2 && mid >= 10 && mid <= 200 && gaps.every((g) => g >= mid * 0.55 && g <= mid * 1.6)) {
+      f = daysFreq(gapStats(recent.map((x) => x.d)).average, true);
+      wanders = true;
+    }
+    if (!f) return;
     const kind = list[0].t.type;
     const amounts = recent.map((x) => Number(x.t.amount) || 0);
     const low = Math.min(...amounts);
@@ -366,7 +432,7 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
     // (an electricity bill), within reason.
     if (spread > (recent.length >= 3 ? 1.6 : 1.15)) return;
     const lastOne = recent[recent.length - 1];
-    if (differenceInCalendarDays(now, lastOne.d) > mid * 1.6 + 3) return;
+    if (differenceInCalendarDays(now, lastOne.d) > Math.max(mid, f.days || 0) * 1.6 + 3) return;
     const varies = spread > (kind === 'income' ? 1.05 : 1.02);
     const average = amounts.reduce((s2, v) => s2 + v, 0) / amounts.length;
     // Pay that keeps landing on the month's last working day is saved that way.
@@ -378,7 +444,8 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
       f, next: nextFrom(lastOne.d, f, addDays(startOfDay(now), 1), rule), count: list.length, sourceId: lastOne.t.id,
       walletId: lastOne.t.walletId != null ? String(lastOne.t.walletId) : null,
       seen: recent.map((x) => ({ date: x.d, amount: Number(x.t.amount) || 0 })),
-      low, high, varies, sure: list.length >= 3 && spread <= 1.3,
+      low, high, varies, sure: list.length >= 3 && spread <= 1.3 && !wanders, wanders,
+      gap: gapStats(recent.map((x) => x.d)),
       ...(dayRule ? { dayRule } : {}),
     });
   });

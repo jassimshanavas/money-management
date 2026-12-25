@@ -809,3 +809,125 @@ export function PaydayChart({ points, selected = null, onSelect, format, height 
     </div>
   );
 }
+
+// Each time a repeat was paid or received, on its date, so the gaps between
+// them show as space; the gap in days sits between bars, and the next dates
+// it is expected on are hollow. A dashed line marks the average amount.
+// Hover, tap or the arrow keys pick a bar.
+// points: [{ key, time, amount, gap, expected, label, tick, year }]
+export function RepeatChart({ points, format, average = null, color = SERIES[0], verb = 'Paid', height = 186, label }) {
+  const ref = useRef(null);
+  const uid = `rc${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  const width = useWidth(ref);
+  const n = points.length;
+  const { hover, setHover, keys } = useScrub(n);
+  const padL = 6; const padR = 40; const top = 12; const bottom = 34;
+  const plotW = width - padL - padR; const plotH = height - top - bottom;
+  const t0 = n ? points[0].time : 0;
+  const t1 = n ? points[n - 1].time : 1;
+  const step = n > 1 ? (t1 - t0) / (n - 1) : 15 * 86400000;
+  const pad = Math.max(2 * 86400000, step * 0.5);
+  const x = (t) => padL + ((t - (t0 - pad)) / Math.max(1, t1 - t0 + 2 * pad)) * plotW;
+  const xs = points.map((p) => x(p.time));
+  const minDx = n > 1 ? Math.min(...xs.slice(1).map((v, i) => v - xs[i])) : 40;
+  const bw = Math.max(4, Math.min(20, minDx * 0.62));
+  const max = niceMax(Math.max(0, ...points.map((p) => p.amount), average || 0));
+  const y = (v) => top + plotH * (1 - v / max);
+  const base = top + plotH;
+  const focus = hover;
+  const shown = focus !== null ? points[focus] : null;
+  const pick = (e) => {
+    const r = ref.current.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    let best = 0;
+    xs.forEach((v, i) => { if (Math.abs(v - px) < Math.abs(xs[best] - px)) best = i; });
+    return best;
+  };
+  // Date labels where they fit, left to right, with the year when it changes.
+  const ticks = [];
+  let lastX = -Infinity;
+  let lastYear = null;
+  points.forEach((p, i) => {
+    if (xs[i] - lastX < 40 && i !== focus) return;
+    ticks.push({ i, year: p.year !== lastYear ? p.year : null });
+    lastX = xs[i];
+    lastYear = p.year;
+  });
+  const roundTop = (x0, yt, yb, w) => { const r = Math.min(4, (yb - yt), w / 2); return `M${x0},${yb}V${yt + r}q0-${r} ${r}-${r}h${w - 2 * r}q${r} 0 ${r} ${r}V${yb}Z`; };
+  const avgY = average > 0 ? y(average) : null;
+
+  return (
+    <div>
+      <div aria-live="polite" style={{ minHeight: 50, padding: '9px 14px', borderRadius: 14, background: '#F1F7F5', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 3, fontSize: 12 }}>
+        {shown ? (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
+              <span style={{ color: '#37524E', fontWeight: 600 }}>{shown.expected ? 'Expected' : verb} {shown.label}</span>
+              <strong className="sp-money" style={{ fontSize: 14, whiteSpace: 'nowrap' }}>{shown.expected ? '≈ ' : ''}{format(shown.amount)}</strong>
+            </div>
+            <span style={{ color: '#526663' }}>{shown.gap ? `${shown.gap} day${shown.gap === 1 ? '' : 's'} after the ${shown.expected && !(focus > 0 && points[focus - 1].expected) ? 'last one' : 'one before'}` : shown.expected ? 'Nothing recorded before it' : 'The first one recorded'}</span>
+          </>
+        ) : <span style={{ color: '#526663' }}>Hover or tap a bar to see that date</span>}
+      </div>
+      <div ref={ref} style={{ marginTop: 10, touchAction: 'pan-y' }}>
+        <svg
+          width={width}
+          height={height}
+          role="group"
+          aria-label={`${label}. Use the left and right arrow keys to move between dates.`}
+          tabIndex={0}
+          onKeyDown={(e) => keys(e, null)}
+          onPointerMove={(e) => n && setHover(pick(e))}
+          onPointerLeave={() => setHover(null)}
+          onClick={(e) => n && setHover(pick(e))}
+          style={{ display: 'block', cursor: 'pointer', outline: 'none', overflow: 'visible' }}
+        >
+          <defs>
+            <pattern id={`${uid}x`} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="5" height="5" fill={color} fillOpacity=".12" />
+              <rect width="1.6" height="5" fill={color} fillOpacity=".55" />
+            </pattern>
+          </defs>
+          <Grid width={width} padL={padL} padR={padR} top={top} plotH={plotH} max={max} />
+          {points.map((p, i) => {
+            if (!i || !p.gap) return null;
+            const mid = (xs[i - 1] + xs[i]) / 2;
+            if (xs[i] - xs[i - 1] - bw < 18) return null;
+            return <text key={`g${p.key}`} aria-hidden="true" x={mid} y={base - 5} textAnchor="middle" fontSize="9.5" fontWeight="600" fill={p.expected ? '#4B3A9E' : '#6B807C'}>{p.gap}d</text>;
+          })}
+          {focus !== null && <rect aria-hidden="true" x={xs[focus] - bw / 2 - 5} y={top - 6} width={bw + 10} height={plotH + 12} rx="8" fill="#0A1F1C" fillOpacity=".05" />}
+          <g>
+            {points.map((p, i) => {
+              const yt = Math.min(base - 3, y(p.amount));
+              const x0 = xs[i] - bw / 2;
+              const dim = focus !== null && focus !== i;
+              return (
+                <g key={p.key} opacity={dim ? 0.42 : 1} style={{ transition: 'opacity .25s' }}>
+                  {p.expected
+                    ? <path d={roundTop(x0 + 0.75, yt + 0.75, base, bw - 1.5)} fill={`url(#${uid}x)`} stroke={color} strokeWidth="1.5" strokeDasharray="3 2.5" />
+                    : <path className="sp-svg-grow" d={roundTop(x0, yt, base, bw)} fill={color} style={{ animationDelay: `${Math.min(i, 16) * 25}ms` }} />}
+                </g>
+              );
+            })}
+          </g>
+          {avgY !== null && (
+            <g aria-hidden="true">
+              <line x1={padL} x2={width - padR + 2} y1={avgY} y2={avgY} stroke="#0A1F1C" strokeOpacity=".5" strokeWidth="1.25" strokeDasharray="3 3" />
+              <text x={width - 2} y={avgY - 2} textAnchor="end" fontSize="9.5" fontWeight="700" fill="#37524E">avg</text>
+              <text x={width - 2} y={avgY + 9} textAnchor="end" fontSize="9.5" fill="#37524E">{compact(average)}</text>
+            </g>
+          )}
+          <line aria-hidden="true" x1={padL} x2={width - padR} y1={base} y2={base} stroke="#C9DAD6" strokeWidth="1" />
+          <g aria-hidden="true" textAnchor="middle">
+            {ticks.map(({ i, year }) => (
+              <g key={i}>
+                <text x={xs[i]} y={height - 19} fontSize="10" fontWeight={focus === i ? 700 : 400} fill={points[i].expected ? '#4B3A9E' : focus === i ? '#0A1F1C' : '#6B807C'}>{points[i].tick}</text>
+                {year && <text x={xs[i]} y={height - 6} fontSize="9" fill="#8DA19D">{year}</text>}
+              </g>
+            ))}
+          </g>
+        </svg>
+      </div>
+    </div>
+  );
+}

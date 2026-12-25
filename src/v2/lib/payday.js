@@ -15,15 +15,15 @@
 import { addDays, startOfDay, getDaysInMonth } from 'date-fns';
 import { getWalletSummary, getBillingCycleDates, cycleDateOf } from '../../utils/helpers';
 import { billingHistory, statementParts, chargeKind, sameId, storedDay } from './finance';
-import { freqOf, kindOf, perMonth, occurrencesIn, emiPostingDate, liveRepeats, endOf } from './plan';
+import { freqFor, kindOf, perMonth, occurrencesIn, emiPostingDate, liveRepeats, endOf } from './plan';
 
 const amt = (v) => Number(v) || 0;
 
 // The income repeat taken as the pay: the biggest one by month that isn't
 // paused or ended.
 export function mainPay(recurring) {
-  const list = liveRepeats(recurring).filter((r) => r && kindOf(r) === 'income' && amt(r.amount) > 0 && !freqOf(r.frequency).weeks && storedDay(r.nextDue));
-  return list.sort((a, b) => amt(b.amount) * perMonth(freqOf(b.frequency)) - amt(a.amount) * perMonth(freqOf(a.frequency)))[0] || null;
+  const list = liveRepeats(recurring).filter((r) => r && kindOf(r) === 'income' && amt(r.amount) > 0 && !!freqFor(r).months && storedDay(r.nextDue));
+  return list.sort((a, b) => amt(b.amount) * perMonth(freqFor(b)) - amt(a.amount) * perMonth(freqFor(a)))[0] || null;
 }
 
 // The dates an item lands on in [start, end), not counting those before its
@@ -34,7 +34,7 @@ function datesOf(r, start, end, { settled = true } = {}) {
   if (!due) return [];
   const anchor = startOfDay(due);
   const stop = endOf(r);
-  return occurrencesIn(anchor, freqOf(r.frequency), start, addDays(end, -1), r).filter((d) => d < end && (!settled || d >= anchor) && (!stop || d <= stop));
+  return occurrencesIn(anchor, freqFor(r), start, addDays(end, -1), r).filter((d) => d < end && (!settled || d >= anchor) && (!stop || d <= stop));
 }
 
 // A statement date k months after `base`, on the card's billing day (or the
@@ -128,7 +128,7 @@ export function paydays({ wallets = [], transactions = [], emiLoans = [], recurr
   const recurring = liveRepeats(saved);
   const pay = mainPay(recurring);
   if (!pay) return { pay: null, windows: [], cards: 0 };
-  const f = freqOf(pay.frequency);
+  const f = freqFor(pay);
   const all = datesOf(pay, statementAt(today, -(f.months * 2 + 1), 1), statementAt(today, f.months * (count + 3), 1), { settled: false });
   const current = all.reduce((at, d, i) => (d <= today ? i : at), -1);
   const firstIndex = Math.max(0, current);

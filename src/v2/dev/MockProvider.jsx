@@ -60,6 +60,9 @@ function seed() {
   transactions.push(
     t(14, 'Entertainment', 119, 'w-everyday', 'Spotify'), t(44, 'Entertainment', 119, 'w-everyday', 'Spotify'), t(74, 'Entertainment', 119, 'w-everyday', 'Spotify'),
     t(38, 'Entertainment', 649, 'w-everyday', 'Netflix'),
+    // A 28-day recharge, and gas refills whose gap moves.
+    t(4, 'Bills', 299, 'w-everyday', 'Mobile recharge'), t(32, 'Bills', 299, 'w-everyday', 'Mobile recharge'), t(60, 'Bills', 299, 'w-everyday', 'Mobile recharge'), t(88, 'Bills', 299, 'w-everyday', 'Mobile recharge'),
+    t(6, 'Bills', 910, 'w-everyday', 'Gas refill'), t(55, 'Bills', 905, 'w-everyday', 'Gas refill'), t(97, 'Bills', 905, 'w-everyday', 'Gas refill'), t(158, 'Bills', 890, 'w-everyday', 'Gas refill'),
     // Two same-price orders a month apart: found, but likely chance.
     t(16, 'Food', 486, 'w-everyday', 'Swiggy Instamart'), t(46, 'Food', 486, 'w-everyday', 'Swiggy Instamart'),
   );

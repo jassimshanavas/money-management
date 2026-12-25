@@ -317,7 +317,7 @@ export default function Add() {
           const item = repeatFromEntry({ type, description: note, category: s.category, amount, date: day, frequency: repeat, walletId: from.id });
           const same = repeatOf({ type, description: item.description }, recurringTransactions);
           try {
-            if (same) await updateRecurringTransaction(same.id, { frequency: item.frequency, amount: item.amount, category: item.category, nextDue: item.nextDue });
+            if (same) await updateRecurringTransaction(same.id, { frequency: item.frequency, amount: item.amount, category: item.category, nextDue: item.nextDue, ...(same.everyDays != null ? { everyDays: null, gapRule: null } : {}) });
             else await addRecurringTransaction(item);
             repeatNote = `repeats ${freqOf(repeat).every}`;
           } catch (err) {
