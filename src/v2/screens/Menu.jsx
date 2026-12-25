@@ -22,6 +22,7 @@ const SMART = [
   ['AI insights', '/insights', P.sparkle, 'Powered by Gemini'],
   ['Smart budget', '/smart-budget', P.bars, 'Suggested limits'],
   ['Forecast', '/forecast', P.forecast, 'Savings and month outlook'],
+  ['After card bills', '/payday', P.card, 'What your pay leaves'],
   ['Goals', '/goals', P.flag, 'Savings targets'],
 ];
 const TOOLS = [

@@ -29,6 +29,7 @@ import Profile from './screens/Profile';
 import Settings from './screens/Settings';
 import ManageCategories from './screens/ManageCategories';
 import CategoryPace from './screens/CategoryPace';
+import Payday from './screens/Payday';
 
 // Sample data for local design work only: open http://localhost:5173/?mock in
 // the dev server. Vite strips this branch from production builds.
@@ -51,6 +52,7 @@ const SCREENS = {
   '/smart-budget': SmartBudget,
   '/insights': Insights,
   '/forecast': Forecast,
+  '/payday': Payday,
   '/recurring': Recurring,
   '/shared': Shared,
   '/scanner': Scanner,

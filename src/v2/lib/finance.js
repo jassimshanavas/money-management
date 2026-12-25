@@ -2,8 +2,7 @@
 // exactly (Dashboard.jsx and AddTransaction.jsx) so both interfaces show and
 // save the same numbers.
 import { parseISO, addMonths, format, differenceInDays } from 'date-fns';
-import { getWalletSummary, getBillingCycleDates, formatCurrency } from '../../utils/helpers';
-import { getWalletEMIMetrics } from '../../utils/emiCalculator';
+import { getWalletSummary, getBillingCycleDates, formatCurrency, cycleDateOf } from '../../utils/helpers';
 
 export const money = (amount, currency = 'USD') => formatCurrency(Number(amount) || 0, currency);
 
@@ -37,8 +36,8 @@ export function currentCycleCarryforward(wallet, transactions) {
   targetCycleStart.setHours(0, 0, 0, 0);
   while (currentBillingDate <= targetCycleStart) {
     const nextBillingDate = addMonthsSafe(currentBillingDate, 1);
-    const cycle = walletTransactions.filter((t) => { const d = new Date(t.date); return d >= currentBillingDate && d < nextBillingDate; });
-    const expenses = cycle.filter((t) => t.type === 'expense' && (!t.isTransfer || t.transferType === 'interest')).reduce((s, t) => s + t.amount, 0);
+    const cycle = walletTransactions.filter((t) => { const d = cycleDateOf(t); return d >= currentBillingDate && d < nextBillingDate; });
+    const expenses = cycle.filter((t) => t.type === 'expense' && !t.excludeFromBilling && (!t.isTransfer || t.transferType === 'interest')).reduce((s, t) => s + t.amount, 0);
     const income = cycle.filter((t) => t.type === 'income' && !t.isTransfer && t.tag !== 'bill-payment' && t.category !== 'Bill Payment').reduce((s, t) => s + t.amount, 0);
     const transfers = cycle.filter((t) => t.type === 'transfer' || (t.isTransfer && t.transferType === 'source_debit')).reduce((s, t) => (t.type === 'transfer' ? s + t.amount : t.isTransfer && t.transferType === 'source_debit' ? s - t.amount : s), 0);
     let exact = Math.max(0, expenses - (income + transfers));
@@ -72,8 +71,8 @@ export function unpaidCycles(card, transactions, emiLoans) {
     const nextBillingDate = addMonths(currentBillingDate, 1);
     const dueDate = new Date(currentBillingDate);
     dueDate.setDate(dueDate.getDate() + dueDateDuration);
-    const cycle = walletTransactions.filter((t) => { const d = parseISO(t.date); return d >= currentBillingDate && d < nextBillingDate; });
-    const expenses = cycle.filter((t) => t.type === 'expense' && (!t.isTransfer || t.transferType === 'interest')).reduce((s, t) => s + t.amount, 0);
+    const cycle = walletTransactions.filter((t) => { const d = cycleDateOf(t); return d >= currentBillingDate && d < nextBillingDate; });
+    const expenses = cycle.filter((t) => t.type === 'expense' && !t.excludeFromBilling && (!t.isTransfer || t.transferType === 'interest')).reduce((s, t) => s + t.amount, 0);
     const income = cycle.filter((t) => t.type === 'income' && !t.isTransfer && t.tag !== 'bill-payment' && t.category !== 'Bill Payment').reduce((s, t) => s + t.amount, 0);
     const transfers = cycle.filter((t) => t.type === 'transfer' || (t.isTransfer && t.transferType === 'source_debit')).reduce((s, t) => (t.type === 'transfer' ? s + t.amount : t.isTransfer && t.transferType === 'source_debit' ? s - t.amount : s), 0);
     let exact = Math.max(0, expenses - (income + transfers));
@@ -88,17 +87,10 @@ export function unpaidCycles(card, transactions, emiLoans) {
     count++;
     isFirstCycle = false;
   }
-  const reversed = history.reverse();
-  const { emiBlockedAmount } = getWalletEMIMetrics(emiLoans, card.id);
-  if (emiBlockedAmount > 0) {
-    let toDeduct = emiBlockedAmount;
-    for (let i = 0; i < reversed.length && toDeduct > 0; i++) {
-      const d = Math.min(toDeduct, reversed[i].remainingBalance);
-      reversed[i] = { ...reversed[i], remainingBalance: parseFloat((reversed[i].remainingBalance - d).toFixed(2)) };
-      toDeduct -= d;
-    }
-  }
-  return reversed.filter((c) => c.remainingBalance > 0);
+  // A purchase converted to EMI is left out above (the bank bills its
+  // instalments as they post instead), so the principal still to come, the
+  // EMI-blocked amount, is no longer taken off the oldest cycles.
+  return history.reverse().filter((c) => c.remainingBalance > 0);
 }
 
 // Copied from BillingHistoryModal.jsx: every billing cycle of a credit card,
@@ -117,12 +109,18 @@ export function billingHistory(wallet, transactions) {
   let cycleCount = 0;
   let isFirstCycle = true;
   const seenPaymentIds = new Set();
-  while (currentBillingDate <= today && cycleCount < 24) {
+  // Every cycle from the first entry is worked out (each carries its remainder
+  // into the next), and the newest 24 are returned.
+  while (currentBillingDate <= today && cycleCount < 600) {
     const nextBillingDate = addMonths(currentBillingDate, 1);
-    const dueDate = new Date(currentBillingDate);
+    // The bill for this cycle is made on its statement date (nextBillingDate)
+    // and is due the card's due days after it.
+    const dueDate = new Date(nextBillingDate);
     dueDate.setDate(dueDate.getDate() + dueDateDuration);
-    const cycleTransactions = walletTransactions.filter((t) => { const d = parseISO(t.date); return d >= currentBillingDate && d < nextBillingDate; });
-    const expenses = cycleTransactions.filter((t) => t.type === 'expense' && (!t.isTransfer || t.transferType === 'interest')).reduce((s, t) => s + t.amount, 0);
+    const cycleTransactions = walletTransactions.filter((t) => { const d = cycleDateOf(t); return d >= currentBillingDate && d < nextBillingDate; });
+    // A purchase converted to EMI isn't billed (the bank credits it back);
+    // its instalments are billed instead, as the card summary counts it.
+    const expenses = cycleTransactions.filter((t) => t.type === 'expense' && !t.excludeFromBilling && (!t.isTransfer || t.transferType === 'interest')).reduce((s, t) => s + t.amount, 0);
     const income = cycleTransactions.filter((t) => t.type === 'income' && !t.isTransfer && t.tag !== 'bill-payment' && t.category !== 'Bill Payment').reduce((s, t) => s + t.amount, 0);
     const transfers = cycleTransactions.filter((t) => t.type === 'transfer' || (t.isTransfer && t.transferType === 'source_debit')).reduce((s, t) => (t.type === 'transfer' ? s + t.amount : t.isTransfer && t.transferType === 'source_debit' ? s - t.amount : s), 0);
     let exactBilledAmount = Math.max(0, expenses - (income + transfers));
@@ -182,7 +180,7 @@ export function billingHistory(wallet, transactions) {
     cycleCount++;
     isFirstCycle = false;
   }
-  return history.reverse();
+  return history.slice(-24).reverse();
 }
 
 export const greeting = (date = new Date()) => {
@@ -234,3 +232,42 @@ export const shortDate = (date) => (date ? format(date instanceof Date ? date : 
 // A stored day that may be a bare yyyy-MM-dd (read as that local day) or a full
 // timestamp, as recurring due dates are saved by the classic screen.
 export const storedDay = (value) => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? localDay(value) : toDate(value));
+
+// What one billing cycle (from billingHistory) is made of: purchases, EMI
+// principal, interest and its GST, EMI fees, and the credits taken off. The
+// parts add up to the cycle's expenses (plus any debt at setup), so the bill
+// is the parts less the credits, as billingHistory counts it.
+export const STATEMENT_PARTS = [
+  { id: 'buy', name: 'Purchases', short: 'Purchases' },
+  { id: 'emi', name: 'EMI principal', short: 'EMI' },
+  { id: 'interest', name: 'Interest and GST', short: 'Interest' },
+  { id: 'fees', name: 'EMI fees', short: 'Fees' },
+];
+export const chargeKind = (t) => {
+  if (t.tag === 'emi-principal') return 'emi';
+  if (t.tag === 'emi-interest' || t.tag === 'emi-igst' || t.transferType === 'interest') return 'interest';
+  if (t.tag === 'emi-processing-fee') return 'fees';
+  return 'buy';
+};
+export function statementParts(cycle) {
+  const parts = { buy: 0, emi: 0, interest: 0, fees: 0 };
+  const byCategory = {};
+  const purchases = [];
+  (cycle?.transactions || []).forEach((t) => {
+    if (t.type !== 'expense' || t.excludeFromBilling || (t.isTransfer && t.transferType !== 'interest')) return;
+    const amount = Number(t.amount) || 0;
+    const kind = chargeKind(t);
+    parts[kind] += amount;
+    if (kind === 'buy') {
+      const name = t.category || 'Other';
+      byCategory[name] = (byCategory[name] || 0) + amount;
+      purchases.push(t);
+    }
+  });
+  const transfers = Number(cycle?.transfers) || 0;
+  const setup = Number(cycle?.initialDebt) || 0;
+  parts.buy += setup + Math.max(0, -transfers);
+  const credits = (Number(cycle?.income) || 0) + Math.max(0, transfers);
+  purchases.sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+  return { parts, credits, setup, byCategory, purchases, charges: parts.buy + parts.emi + parts.interest + parts.fees };
+}

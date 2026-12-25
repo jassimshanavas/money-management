@@ -1,6 +1,15 @@
 import { format, isThisMonth, parseISO, addDays, addMonths, startOfMonth, endOfMonth, getDate, isAfter, isBefore, differenceInDays } from 'date-fns';
 import { getWalletEMIMetrics } from './emiCalculator';
 
+// The day that decides which billing cycle an entry falls in. A card EMI
+// instalment (principal and interest) posts on the statement day and is billed
+// on the statement that closes that day, as the bank bills it, so it counts
+// from the day before. Every other entry counts on its own date.
+export const cycleDateOf = (t) => {
+  const d = typeof t?.date === 'string' ? parseISO(t.date) : new Date(t?.date);
+  return t && (t.tag === 'emi-principal' || t.tag === 'emi-interest') ? addDays(d, -1) : d;
+};
+
 export const formatCurrency = (amount, currency = 'USD') => {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -330,7 +339,7 @@ export const getWalletSummary = (wallet, transactions, emiLoans = []) => {
     if (cycleDates?.lastBillingDate) {
       const lastBilling = cycleDates.lastBillingDate;
       const cycleTransactions = walletTransactions.filter(
-        (t) => parseISO(t.date) >= lastBilling && !t.excludeFromBilling
+        (t) => cycleDateOf(t) >= lastBilling && !t.excludeFromBilling
       );
       const { income: ubIncome, expenses: ubExpenses, transfers: ubTransfers } = calculateTotals(cycleTransactions);
 

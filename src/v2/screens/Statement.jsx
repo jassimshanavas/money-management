@@ -1,24 +1,26 @@
 import React, { useMemo, useRef, useState, useEffect } from 'react';
-import { format, parseISO } from 'date-fns';
+import { format, parseISO, addDays } from 'date-fns';
 import { useApp } from '../../hooks/useAppContext';
 import { getWalletSummary } from '../../utils/helpers';
 import { getWalletEMIMetrics } from '../../utils/emiCalculator';
-import { navigate } from '../router';
+import { navigate, Link } from '../router';
 import { BackLink, Ico, Note, Sheet, Toast, WAVE } from '../ui/kit';
 import { P } from '../ui/icons';
 import { money, moneyShort, sameId, billingHistory } from '../lib/finance';
 import useBillingSync from '../lib/useBillingSync';
 import PaymentSheet from './PaymentSheet';
+import StatementTrends from './StatementTrends';
 
 // Billing history for one credit card: every cycle, how it was billed, and the
-// payments matched to it. Same numbers as the classic BillingHistoryModal.
+// payments matched to it, with graphs of every statement above the list.
+// Statements are named by the month the bank makes them in.
 
 const ordinal = (n) => `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
 const readCard = () => { try { return new URLSearchParams(window.location.search).get('card'); } catch { return null; } };
 
 export default function Statement() {
   useBillingSync();
-  const { wallets = [], transactions = [], emiLoans = [], currency, updateWallet, deleteTransaction } = useApp();
+  const { wallets = [], transactions = [], emiLoans = [], categories = [], currency, updateWallet, deleteTransaction } = useApp();
   const cards = wallets.filter((w) => w.type === 'credit');
   const [cardId, setCardId] = useState(readCard);
   const raw = cards.find((w) => sameId(w.id, cardId)) || cards[0];
@@ -62,6 +64,32 @@ export default function Statement() {
   const settledCycles = history.filter((h) => h.isSettled).length;
   const totalCycles = history.filter((h) => h.billedAmount > 0 && !h.isCurrent).length;
   const firstUnpaid = history.find((h) => !h.isCurrent && h.remainingBalance > 0);
+
+  // A cycle's badge and what is left on it. The oldest unpaid bill uses the
+  // card's own unpaid figure, as the card details do.
+  const look = (cycle) => {
+    const isFirstUnpaid = firstUnpaid === cycle;
+    const settled = cycle.isSettled || (isFirstUnpaid && summary != null && (summary.unpaidBillAmount ?? 1) === 0);
+    const status = cycle.isPastDue && !settled ? ['Overdue', '#FDE4DD', '#9F3412', '#E8A48E']
+      : settled ? ['Settled', '#DDF3EC', '#075E46', '#DCE8E5']
+      : cycle.isPartiallyPaid ? ['Partly paid', '#FDF0D5', '#7A4700', '#E6B455']
+      : cycle.isCurrent ? ['Current', '#E4ECFD', '#1E40AF', '#DCE8E5']
+      : cycle.billedAmount > 0 ? ['Unpaid', '#FDF0D5', '#7A4700', '#E6B455']
+      : ['No spend', '#F1F7F5', '#526663', '#DCE8E5'];
+    const balance = isFirstUnpaid && summary?.unpaidBillAmount != null ? summary.unpaidBillAmount : cycle.remainingBalance;
+    return { isFirstUnpaid, settled, status, balance };
+  };
+
+  // From a graph to the cycle in the list: open its breakdown and scroll to it.
+  const openCycle = (cycle) => {
+    const index = history.indexOf(cycle);
+    if (index < 0) return;
+    setOpen(index); setPart('buy');
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`cycle-${cycle.billingDate.getTime()}`);
+      if (el) el.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    });
+  };
 
   // Deleting a payment, exactly as MultiWallet.handleDeletePaymentFromHistory.
   const removePayment = async (payment) => {
@@ -116,6 +144,17 @@ export default function Statement() {
 
       {error && <Note tone="error" style={{ margin: '14px 16px 0' }}>{error}</Note>}
 
+      {history.length > 0 && <StatementTrends key={raw.id} history={history} currency={currency} categories={categories} look={look} onOpen={openCycle} />}
+
+      <Link to="/payday" className="sp-card sp-rise sp-d2" style={{ margin: '12px 16px 0', padding: '14px 16px', display: 'flex', alignItems: 'center', gap: 12, color: '#0A1F1C', textDecoration: 'none' }}>
+        <span className="sp-ic" style={{ width: 38, height: 38, background: '#DDF3EC', color: '#075E46' }}><Ico d={P.calendar} size={17} /></span>
+        <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+          <strong style={{ fontSize: 14, fontWeight: 600 }}>After card bills</strong>
+          <span style={{ fontSize: 12, color: '#526663' }}>What each pay leaves once these bills are paid</span>
+        </span>
+        <Ico d={P.arrow} size={16} stroke={2.4} color="#526663" />
+      </Link>
+
       <section className="sp-stagger" style={{ padding: '18px 16px 24px', display: 'flex', flexDirection: 'column', gap: 12 }}>
         {history.length === 0 && (
           <div className="sp-card sp-empty" style={{ margin: 0 }}>
@@ -126,15 +165,7 @@ export default function Statement() {
         {history.map((cycle, index) => {
           const isOpen = open === index;
           const previous = history[index + 1] || null;
-          const isFirstUnpaid = firstUnpaid === cycle;
-          const settled = cycle.isSettled || (isFirstUnpaid && summary != null && (summary.unpaidBillAmount ?? 1) === 0);
-          const status = cycle.isPastDue && !settled ? ['Overdue', '#FDE4DD', '#9F3412', '#E8A48E']
-            : settled ? ['Settled', '#DDF3EC', '#075E46', '#DCE8E5']
-            : cycle.isPartiallyPaid ? ['Partly paid', '#FDF0D5', '#7A4700', '#E6B455']
-            : cycle.isCurrent ? ['Current', '#E4ECFD', '#1E40AF', '#DCE8E5']
-            : cycle.billedAmount > 0 ? ['Unpaid', '#FDF0D5', '#7A4700', '#E6B455']
-            : ['No spend', '#F1F7F5', '#526663', '#DCE8E5'];
-          const balance = isFirstUnpaid && summary?.unpaidBillAmount != null ? summary.unpaidBillAmount : cycle.remainingBalance;
+          const { isFirstUnpaid, settled, status, balance } = look(cycle);
           const balanceLabel = cycle.isCurrent ? 'Accrued' : cycle.isPastDue ? 'Overdue' : 'Balance';
           const payAmount = cycle.remainingBalance > 0 && !cycle.isCurrent ? balance : 0;
           const carry = previous?.carryforward || 0;
@@ -149,11 +180,11 @@ export default function Statement() {
           const formula = [Math.abs(carry) > 0.01 ? 'Carryforward' : null, cycle.initialDebt > 0 ? 'initial debt' : null, 'purchases'].filter(Boolean).join(' + ') + (cycle.income > 0 ? ' − credits' : '') + (cycle.transfers !== 0 ? ' − transfers' : '');
 
           return (
-            <article key={cycle.billingDate.toISOString()} style={{ padding: 18, borderRadius: 30, background: '#FFFFFF', border: `1.5px solid ${status[3]}`, boxShadow: status[0] === 'Partly paid' || status[0] === 'Unpaid' || status[0] === 'Overdue' ? '0 24px 36px -28px rgba(120,80,0,.55)' : 'none' }}>
+            <article key={cycle.billingDate.toISOString()} id={`cycle-${cycle.billingDate.getTime()}`} style={{ scrollMarginTop: 16, padding: 18, borderRadius: 30, background: '#FFFFFF', border: `1.5px solid ${status[3]}`, boxShadow: status[0] === 'Partly paid' || status[0] === 'Unpaid' || status[0] === 'Overdue' ? '0 24px 36px -28px rgba(120,80,0,.55)' : 'none' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                 <div style={{ minWidth: 0 }}>
-                  <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{format(cycle.billingDate, 'MMMM yyyy')}</h2>
-                  <div style={{ fontSize: 12, color: '#526663' }}>{format(cycle.billingDate, 'd MMM')} – {format(cycle.nextBillingDate, 'd MMM yyyy')}{index === history.length - 1 ? ' · first cycle' : ''}</div>
+                  <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{cycle.isCurrent ? 'This cycle' : `${format(cycle.nextBillingDate, 'MMMM yyyy')} statement`}</h2>
+                  <div style={{ fontSize: 12, color: '#526663' }}>Spends {format(cycle.billingDate, 'd MMM')} – {format(addDays(cycle.nextBillingDate, -1), 'd MMM')} · statement {format(cycle.nextBillingDate, 'd MMM yyyy')}{index === history.length - 1 ? ' · first cycle' : ''}</div>
                 </div>
                 <span className="sp-badge" style={{ background: status[1], color: status[2], padding: '6px 12px' }}>{status[0]}</span>
               </div>

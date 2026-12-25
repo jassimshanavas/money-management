@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { compact } from '../lib/finance';
 
 // Hand-drawn SVG charts for the Spentro screens. Thin 2px lines, rounded bar
@@ -579,6 +579,232 @@ export function PaceChart({ days, series, guide, today = null, projection = null
             ))}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// One stacked bar per statement, oldest on the left. Each bar is split into
+// what the bill was made of, in a fixed colour and order from the baseline
+// up; credits taken off it hang below the line in grey. The cycle still open
+// is striped ("so far"). A dashed line marks the average closed statement.
+// Hover, the arrow keys or a tap pick a month; Enter or a tap selects it.
+// points: [{ key, tick, year, label, parts: { [id]: amount }, credits, total, open }]
+// series: [{ id, name, color }]
+export function StatementChart({ points, series, selected = null, onSelect, format, average = null, height = 224, label, animKey }) {
+  const ref = useRef(null);
+  const uid = `sc${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  const width = useWidth(ref);
+  const n = points.length;
+  const { hover, setHover, keys } = useScrub(n, onSelect);
+  const padL = 4; const padR = 42; const top = 12; const bottom = 30;
+  const plotW = width - padL - padR; const plotH = height - top - bottom;
+  const stackOf = (p) => series.reduce((s, k) => s + (p.parts[k.id] || 0), 0);
+  const maxUp = niceMax(Math.max(0, ...points.map(stackOf), average || 0));
+  const rawDown = Math.max(0, ...points.map((p) => p.credits || 0));
+  const maxDown = rawDown > 0 ? niceMax(rawDown) : 0;
+  const span = maxUp + maxDown;
+  const zero = top + plotH * (maxUp / span);
+  const y = (v) => zero - (v / span) * plotH;
+  const band = plotW / Math.max(1, n);
+  const x = (i) => padL + band * (i + 0.5);
+  const bw = Math.max(6, Math.min(28, band * 0.58));
+  const focus = hover ?? (selected !== null && selected < n ? selected : null);
+  const shown = focus !== null ? points[focus] : null;
+  const pick = (e) => { const r = ref.current.getBoundingClientRect(); return Math.max(0, Math.min(n - 1, Math.floor((e.clientX - r.left - padL) / band))); };
+  const ticks = n <= 12 ? [...Array(n).keys()] : ticksFor(n, 6);
+  const avgY = average > 0 ? y(average) : null;
+  const gridAt = [maxUp, maxUp / 2, 0, ...(maxDown ? [-maxDown] : [])];
+  const fillFor = (j, open) => (open ? `url(#${uid}h${j})` : series[j].color);
+  const roundTop = (x0, yt, yb, w) => { const r = Math.min(4, (yb - yt), w / 2); return `M${x0},${yb}V${yt + r}q0-${r} ${r}-${r}h${w - 2 * r}q${r} 0 ${r} ${r}V${yb}Z`; };
+  const roundBottom = (x0, yt, yb, w) => { const r = Math.min(4, (yb - yt), w / 2); return `M${x0},${yt}V${yb - r}q0 ${r} ${r} ${r}h${w - 2 * r}q${r} 0 ${r}-${r}V${yt}Z`; };
+
+  return (
+    <div>
+      <div aria-live="polite" style={{ minHeight: 62, padding: '9px 14px', borderRadius: 14, background: '#F1F7F5', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+        {shown ? (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
+              <span style={{ color: '#37524E', fontWeight: 600 }}>{shown.label}</span>
+              <strong className="sp-money" style={{ fontSize: 14, whiteSpace: 'nowrap' }}>{shown.open ? 'So far ' : ''}{format(shown.total)}</strong>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px', color: '#37524E' }}>
+              {series.filter((s) => shown.parts[s.id] > 0).map((s) => (
+                <span key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: s.color }} />{s.name}<strong style={{ color: '#0A1F1C' }}>{format(shown.parts[s.id])}</strong></span>
+              ))}
+              {shown.credits > 0 && <span style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: NEUTRAL }} />Credits<strong style={{ color: '#0A1F1C' }}>−{format(shown.credits)}</strong></span>}
+              {stackOf(shown) === 0 && !shown.credits && <span>No charges on this statement</span>}
+            </div>
+          </>
+        ) : <span style={{ color: '#526663', margin: 'auto 0' }}>Hover or tap a bar to see that statement</span>}
+      </div>
+      <div ref={ref} style={{ marginTop: 10, touchAction: 'pan-y' }}>
+        <svg
+          width={width}
+          height={height}
+          role="group"
+          aria-label={`${label}. Use the left and right arrow keys to move between statements, Enter to open one.`}
+          tabIndex={0}
+          onKeyDown={(e) => keys(e, selected)}
+          onPointerMove={(e) => n && setHover(pick(e))}
+          onPointerLeave={() => setHover(null)}
+          onClick={(e) => n && onSelect && onSelect(pick(e))}
+          style={{ display: 'block', cursor: 'pointer', outline: 'none', overflow: 'visible' }}
+        >
+          <defs>
+            {series.map((s, j) => (
+              <pattern key={s.id} id={`${uid}h${j}`} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="5" height="5" fill={s.color} fillOpacity=".3" />
+                <rect width="2.4" height="5" fill={s.color} />
+              </pattern>
+            ))}
+          </defs>
+          <g aria-hidden="true">
+            {gridAt.map((v) => {
+              const gy = y(v);
+              const nearAvg = avgY !== null && Math.abs(gy - avgY) < 12;
+              return (
+                <g key={v}>
+                  <line x1={padL} x2={width - padR} y1={gy} y2={gy} stroke={v === 0 ? '#C9DAD6' : '#E8F0EE'} strokeWidth="1" />
+                  {!nearAvg && <text x={width - 2} y={gy + 3.5} textAnchor="end" fontSize="10" fill="#6B807C">{v === 0 ? '0' : `${v < 0 ? '−' : ''}${compact(Math.abs(v))}`}</text>}
+                </g>
+              );
+            })}
+          </g>
+          {focus !== null && <rect aria-hidden="true" x={x(focus) - band / 2 + 2} y={top - 6} width={Math.max(0, band - 4)} height={plotH + 12} rx="10" fill="#0A1F1C" fillOpacity=".05" />}
+          <g key={animKey}>
+            {points.map((p, i) => {
+              const x0 = x(i) - bw / 2;
+              const dim = focus !== null && focus !== i;
+              const segs = series.map((s, j) => ({ j, v: p.parts[s.id] || 0 })).filter((d) => d.v > 0);
+              let acc = 0;
+              const rects = segs.map((d, k) => {
+                const yb0 = y(acc); acc += d.v; const yt0 = y(acc);
+                const last = k === segs.length - 1;
+                const yb = yb0 - (k === 0 ? 0 : 1);
+                let yt = yt0 + (last ? 0 : 1);
+                if (last && yb - yt < 3) yt = yb - 3;
+                if (yb - yt < 0.6) return null;
+                return last
+                  ? <path key={d.j} d={roundTop(x0, yt, yb, bw)} fill={fillFor(d.j, p.open)} />
+                  : <rect key={d.j} x={x0} y={yt} width={bw} height={yb - yt} fill={fillFor(d.j, p.open)} />;
+              });
+              const down = p.credits > 0 ? Math.max(3, y(-p.credits) - zero - 1) : 0;
+              return (
+                <g key={p.key} opacity={dim ? 0.42 : 1} style={{ transition: 'opacity .25s' }}>
+                  {segs.length > 0 && <g className="sp-svg-grow" style={{ animationDelay: `${Math.min(i, 12) * 30}ms` }}>{rects}</g>}
+                  {down > 0 && <path d={roundBottom(x0, zero + 1, zero + 1 + down, bw)} fill={NEUTRAL} fillOpacity={p.open ? 0.55 : 1} style={{ transformBox: 'fill-box', transformOrigin: 'top', animation: `sp-grow .8s var(--sp-out) ${Math.min(i, 12) * 30}ms both` }} />}
+                </g>
+              );
+            })}
+          </g>
+          {avgY !== null && (
+            <g aria-hidden="true">
+              <line x1={padL} x2={width - padR + 2} y1={avgY} y2={avgY} stroke="#0A1F1C" strokeOpacity=".5" strokeWidth="1.25" strokeDasharray="3 3" />
+              <text x={width - 2} y={avgY - 2} textAnchor="end" fontSize="9.5" fontWeight="700" fill="#37524E">avg</text>
+              <text x={width - 2} y={avgY + 9} textAnchor="end" fontSize="9.5" fill="#37524E">{compact(average)}</text>
+            </g>
+          )}
+          <g aria-hidden="true" textAnchor="middle">
+            {ticks.map((i) => (
+              <g key={i}>
+                <text x={x(i)} y={height - 15} fontSize="10" fontWeight={focus === i ? 700 : 400} fill={focus === i ? '#0A1F1C' : '#6B807C'}>{points[i].tick}</text>
+                {(i === 0 || points[i].tick === 'Jan') && <text x={x(i)} y={height - 3} fontSize="9" fill="#8DA19D">{points[i].year}</text>}
+              </g>
+            ))}
+          </g>
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+// One column per coming pay, as tall as the pay (and any other income then):
+// the card bills it pays from the baseline up (an estimate striped), and what
+// is left on top. When the bills are more than the pay, the column goes past
+// a line at the pay and the gap is marked short. Tap or the arrow keys pick one.
+// points: [{ key, tick, sub, label, income, known, estimate }]
+export function PaydayChart({ points, selected = null, onSelect, format, height = 200, label, colors = { bills: SERIES[1], left: SERIES[0] } }) {
+  const ref = useRef(null);
+  const uid = `pc${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  const width = useWidth(ref);
+  const n = points.length;
+  const { hover, setHover, keys } = useScrub(n, onSelect);
+  const padL = 4; const padR = 42; const top = 14; const bottom = 34;
+  const plotW = width - padL - padR; const plotH = height - top - bottom;
+  const max = niceMax(Math.max(1, ...points.map((p) => Math.max(p.income, p.known + p.estimate))));
+  const y = (v) => top + plotH * (1 - v / max);
+  const base = top + plotH;
+  const band = plotW / Math.max(1, n);
+  const x = (i) => padL + band * (i + 0.5);
+  const bw = Math.max(10, Math.min(44, band * 0.5));
+  const focus = hover ?? (selected !== null && selected < n ? selected : null);
+  const shown = focus !== null ? points[focus] : null;
+  const pick = (e) => { const r = ref.current.getBoundingClientRect(); return Math.max(0, Math.min(n - 1, Math.floor((e.clientX - r.left - padL) / band))); };
+  const roundTop = (x0, yt, yb, w) => { const r = Math.min(5, (yb - yt), w / 2); return `M${x0},${yb}V${yt + r}q0-${r} ${r}-${r}h${w - 2 * r}q${r} 0 ${r} ${r}V${yb}Z`; };
+
+  return (
+    <div>
+      <div aria-live="polite" style={{ minHeight: 44, padding: '8px 14px', borderRadius: 14, background: '#F1F7F5', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px 12px', fontSize: 12 }}>
+        {shown ? (
+          <>
+            <strong style={{ flex: '1 0 100%', fontWeight: 600, color: '#37524E' }}>{shown.label}</strong>
+            <span>Pay <strong>{format(shown.income)}</strong></span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: colors.bills }} />Card bills <strong>{format(shown.known + shown.estimate)}</strong></span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: shown.income - shown.known - shown.estimate < 0 ? '#C2410C' : colors.left }} />{shown.income - shown.known - shown.estimate < 0 ? 'Short' : 'Left'} <strong>{format(Math.abs(shown.income - shown.known - shown.estimate))}</strong></span>
+          </>
+        ) : <span style={{ color: '#526663' }}>Hover or tap a pay to see it</span>}
+      </div>
+      <div ref={ref} style={{ marginTop: 10, touchAction: 'pan-y' }}>
+        <svg width={width} height={height} role="group" aria-label={`${label}. Use the left and right arrow keys to move between pays, Enter to pick one.`} tabIndex={0}
+          onKeyDown={(e) => keys(e, selected)} onPointerMove={(e) => n && setHover(pick(e))} onPointerLeave={() => setHover(null)} onClick={(e) => n && onSelect && onSelect(pick(e))}
+          style={{ display: 'block', cursor: 'pointer', outline: 'none', overflow: 'visible' }}>
+          <defs>
+            <pattern id={`${uid}e`} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="5" height="5" fill={colors.bills} fillOpacity=".3" />
+              <rect width="2.4" height="5" fill={colors.bills} />
+            </pattern>
+          </defs>
+          <Grid width={width} padL={padL} padR={padR} top={top} plotH={plotH} max={max} />
+          {focus !== null && <rect aria-hidden="true" x={x(focus) - band / 2 + 3} y={top - 8} width={Math.max(0, band - 6)} height={plotH + 14} rx="12" fill="#0A1F1C" fillOpacity=".05" />}
+          {points.map((p, i) => {
+            const x0 = x(i) - bw / 2;
+            const bills = p.known + p.estimate;
+            const left = Math.max(0, p.income - bills);
+            const segs = [['known', p.known, colors.bills], ['estimate', p.estimate, `url(#${uid}e)`], ['left', left, colors.left]].filter((s) => s[1] > 0);
+            let acc = 0;
+            const dim = focus !== null && focus !== i;
+            return (
+              <g key={p.key} opacity={dim ? 0.45 : 1} style={{ transition: 'opacity .25s' }}>
+                <g className="sp-svg-grow" style={{ animationDelay: `${i * 60}ms` }}>
+                  {segs.map(([id, v, fill], k) => {
+                    const yb0 = y(acc); acc += v; const yt0 = y(acc);
+                    const last = k === segs.length - 1;
+                    const yb = yb0 - (k === 0 ? 0 : 1);
+                    let yt = yt0 + (last ? 0 : 1);
+                    if (last && yb - yt < 3) yt = yb - 3;
+                    if (yb - yt < 0.6) return null;
+                    return last ? <path key={id} d={roundTop(x0, yt, yb, bw)} fill={fill} /> : <rect key={id} x={x0} y={yt} width={bw} height={yb - yt} fill={fill} />;
+                  })}
+                </g>
+                {bills > p.income && p.income > 0 && (
+                  <g aria-hidden="true">
+                    <line x1={x0 - 4} x2={x0 + bw + 4} y1={y(p.income)} y2={y(p.income)} stroke="#C2410C" strokeWidth="2" strokeLinecap="round" />
+                    <text x={x(i)} y={y(bills) - 5} textAnchor="middle" fontSize="10" fontWeight="700" fill="#9F3412">short</text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+          <g aria-hidden="true" textAnchor="middle">
+            {points.map((p, i) => (
+              <g key={p.key}>
+                <text x={x(i)} y={height - 19} fontSize="11" fontWeight={focus === i ? 700 : 500} fill={focus === i ? '#0A1F1C' : '#526663'}>{p.tick}</text>
+                <text x={x(i)} y={height - 6} fontSize="9.5" fill="#8DA19D">{p.sub}</text>
+              </g>
+            ))}
+          </g>
+        </svg>
       </div>
     </div>
   );

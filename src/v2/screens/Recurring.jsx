@@ -6,13 +6,15 @@ import { BackLink, Ico, Note, Seg, Toast } from '../ui/kit';
 import { P } from '../ui/icons';
 import { catLook } from '../lib/look';
 import { money, moneyShort, daysUntil, storedDay, toDate } from '../lib/finance';
-import { FREQS, freqOf, perMonth as perMonthOf, step, kindOf } from '../lib/plan';
+import { FREQS, PAY_RULES, freqOf, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule } from '../lib/plan';
 
 // Bills, subscriptions and income that repeat. Saved items use the classic
 // add/update/deleteRecurringTransaction calls; "Found in your history" items
 // come from the classic detectRecurringTransactions and can be tracked.
 // Income items carry type: 'income' (the classic screen ignores the field),
-// and the forecast counts every item at its own frequency.
+// and the forecast counts every item at its own frequency. A monthly item can
+// land on the month's last working day, or on the working day before its date
+// (dayRule and payDay, which the classic screen also ignores).
 const dayKey = (d) => format(d, 'yyyy-MM-dd');
 const isDayString = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const clean = (v) => v.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1').replace(/^(\d*\.\d{0,2}).*$/, '$1');
@@ -100,7 +102,7 @@ export default function Recurring() {
   const [confirm, setConfirm] = useState(null);
 
   // New item form, with the classic fields and defaults.
-  const blank = () => ({ type: 'expense', description: '', category: expenseCats[0]?.name || categories[0]?.name || 'Other', amount: '', frequency: 'monthly', nextDue: '', reminder: true });
+  const blank = () => ({ type: 'expense', description: '', category: expenseCats[0]?.name || categories[0]?.name || 'Other', amount: '', frequency: 'monthly', dayRule: 'same', nextDue: '', reminder: true });
   const setType = (type) => setDraft((d) => (d.type === type ? d : { ...d, type, category: catsFor(type)[0]?.name || d.category, reminder: type !== 'income' }));
   // /recurring?add=income (or expense) opens the form ready for that kind.
   const [asked] = useState(() => { try { const v = new URLSearchParams(window.location.search).get('add'); return v === 'income' || v === 'expense' ? v : null; } catch { return null; } });
@@ -108,16 +110,29 @@ export default function Recurring() {
   const [draft, setDraft] = useState(() => (asked ? { ...blank(), type: asked, category: catsFor(asked)[0]?.name || blank().category, reminder: asked !== 'income' } : blank()));
   const amountNum = parseFloat(draft.amount);
   const valid = draft.description.trim() !== '' && amountNum > 0;
+  // The form's date moved to the day its rule gives (last working day, or the
+  // working day before a weekend date).
+  const draftRule = freqOf(draft.frequency).weeks ? 'same' : draft.dayRule || 'same';
+  const draftBase = draft.nextDue ? storedDay(draft.nextDue) : null;
+  const draftRuled = { frequency: draft.frequency, dayRule: draftRule, payDay: draftBase ? draftBase.getDate() : undefined };
+  const draftNext = draftRule === 'same' ? null : nearestOnRule(draftBase || today, draftRuled, today);
+  const pickRule = (id) => setDraft((d) => {
+    if (id === 'last-working-day' && !d.nextDue) return { ...d, dayRule: id, nextDue: dayKey(nearestOnRule(today, { frequency: d.frequency, dayRule: id }, today)) };
+    return { ...d, dayRule: id };
+  });
   const create = async (e) => {
     e.preventDefault();
     if (!valid || busy) return;
     setBusy('form'); setError('');
     try {
+      const { dayRule, ...rest } = draft;
+      const ruled = draftRule === 'same' ? {} : { dayRule: draftRule, ...(draftRule === 'working-day-before' && draftBase ? { payDay: draftBase.getDate() } : {}) };
       await addRecurringTransaction({
-        ...draft,
+        ...rest,
+        ...ruled,
         description: draft.description.trim(),
         amount: amountNum,
-        nextDue: draft.nextDue || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        nextDue: draftNext ? dayKey(draftNext) : draft.nextDue || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
       });
       say('Recurring added', `${draft.description.trim()} · ${m(amountNum)} ${freqOf(draft.frequency).every}`);
       setDraft(blank()); setForm(false);
@@ -140,9 +155,8 @@ export default function Recurring() {
 
   // Paid: move the due date to the next one, in the format it was saved in.
   const markPaid = async (r) => {
-    const f = freqOf(r.frequency);
-    let next = step(startOfDay(r.due), f, 1);
-    while (next < today) next = step(next, f, 1);
+    let next = stepOn(startOfDay(r.due), r, 1);
+    while (next < today) next = stepOn(next, r, 1);
     const previous = r.nextDue;
     const value = isDayString(previous) ? dayKey(next) : next.toISOString();
     setBusy(r.id); setError('');
@@ -158,8 +172,34 @@ export default function Recurring() {
     } finally { setBusy(null); }
   };
 
-  // How often an item repeats can change (a bill that moves to every 2 months).
+  // The open "how often" popover (frequency and which day).
   const [freqFor, setFreqFor] = useState(null);
+
+  // Which day a monthly item lands on: its date, the month's last working day,
+  // or the working day before its date when that is a weekend.
+  const changeRule = async (r, id) => {
+    setFreqFor(null);
+    if (id === ruleOf(r)) return;
+    const base = r.due ? startOfDay(r.due) : today;
+    let updates;
+    let next = r.due;
+    if (id === 'same') updates = { dayRule: null };
+    else {
+      const ruled = { frequency: r.frequency, dayRule: id, payDay: base.getDate() };
+      next = nearestOnRule(base, ruled, today);
+      updates = { dayRule: id, nextDue: isDayString(r.nextDue) || !r.nextDue ? dayKey(next) : next.toISOString(), ...(id === 'working-day-before' ? { payDay: base.getDate() } : {}) };
+    }
+    setBusy(r.id); setError('');
+    try {
+      await updateRecurringTransaction(r.id, updates);
+      say(`${r.description} lands on ${id === 'same' ? 'the same date' : PAY_RULES.find((x) => x.id === id).label.toLowerCase()}`, next ? `Next ${kindOf(r) === 'income' ? 'expected' : 'due'} ${format(next, 'EEE d MMM yyyy')}` : undefined);
+    } catch (err) {
+      console.error('Spentro: change pay day failed', err);
+      setError("Couldn't update it. Check your connection and try again.");
+    } finally { setBusy(null); }
+  };
+
+  // How often an item repeats can change (a bill that moves to every 2 months).
   const changeFreq = async (r, id) => {
     setFreqFor(null);
     if (id === (r.frequency || 'monthly')) return;
@@ -227,8 +267,16 @@ export default function Recurring() {
               {FREQS.map((f) => <button key={f.id} type="button" className="sp-chip" aria-pressed={draft.frequency === f.id} onClick={() => setDraft({ ...draft, frequency: f.id })} style={{ height: 40 }}>{f.label}</button>)}
             </div>
           </div>
-          <label className="sp-field">{draft.type === 'income' ? 'Next expected on' : 'Next due date'}<input className="sp-input" type="date" value={draft.nextDue} onChange={(e) => setDraft({ ...draft, nextDue: e.target.value })} style={{ paddingRight: 8 }} />
-            <span className="sp-help">Leave empty for 30 days from today.</span>
+          {!freqOf(draft.frequency).weeks && (
+            <div className="sp-field">Lands on
+              <div role="group" aria-label="Lands on" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {PAY_RULES.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={draftRule === x.id} onClick={() => pickRule(x.id)} style={{ height: 40 }}>{x.label}</button>)}
+              </div>
+              <span className="sp-help">{PAY_RULES.find((x) => x.id === draftRule).hint}{draftRule === 'last-working-day' ? ', as many salaries are paid' : ''}.</span>
+            </div>
+          )}
+          <label className="sp-field">{draftRule === 'last-working-day' ? 'Month it is next expected' : draftRule === 'working-day-before' ? 'Its usual date' : draft.type === 'income' ? 'Next expected on' : 'Next due date'}<input className="sp-input" type="date" value={draft.nextDue} onChange={(e) => setDraft({ ...draft, nextDue: e.target.value })} style={{ paddingRight: 8 }} />
+            <span className="sp-help">{draftNext ? <>Next on <strong>{format(draftNext, 'EEEE d MMM yyyy')}</strong>{draftBase && draftNext.getTime() !== startOfDay(draftBase).getTime() ? ', moved from the date picked' : ''}.</> : 'Leave empty for 30 days from today.'}</span>
           </label>
           <label style={{ minHeight: 48, display: 'flex', alignItems: 'center', gap: 12, fontSize: 14, fontWeight: 500, cursor: 'pointer' }}>
             <input type="checkbox" checked={draft.reminder} onChange={(e) => setDraft({ ...draft, reminder: e.target.checked })} style={{ width: 22, height: 22, accentColor: '#0F766E' }} />
@@ -309,7 +357,7 @@ export default function Recurring() {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                     {!r.detected && (
                       <button type="button" className="sp-badge" aria-expanded={freqFor === r.id} aria-label={`Repeats ${freqOf(r.frequency).every}. Change how often`} onClick={() => setFreqFor(freqFor === r.id ? null : r.id)} style={{ background: '#0B3F38', color: '#FFFFFF', border: 0, cursor: 'pointer' }}>
-                        <Ico d={P.repeat} size={11} stroke={2.6} />{freqOf(r.frequency).every}<Ico d={P.down} size={10} stroke={3} />
+                        <Ico d={P.repeat} size={11} stroke={2.6} />{freqOf(r.frequency).every}{ruleOf(r) !== 'same' ? ` · ${ruleLabel(r).toLowerCase()}` : ''}<Ico d={P.down} size={10} stroke={3} />
                       </button>
                     )}
                     {income && <span className="sp-badge" style={{ background: '#DDF3EC', color: '#075E46' }}><Ico d={ARROW_IN} size={11} stroke={2.8} />Income</span>}
@@ -327,6 +375,12 @@ export default function Recurring() {
               {freqFor === r.id && (
                 <div className="sp-rise" role="group" aria-label={`How often ${r.description} repeats`} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginLeft: 54 }}>
                   {FREQS.map((f) => <button key={f.id} type="button" className="sp-chip" aria-pressed={(r.frequency || 'monthly') === f.id} disabled={working} onClick={() => changeFreq(r, f.id)} style={{ height: 38 }}>{f.label}</button>)}
+                  {!freqOf(r.frequency).weeks && (
+                    <div role="group" aria-label={`Which day ${r.description} lands on`} style={{ flex: '1 0 100%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                      <span style={{ flex: '1 0 100%', fontSize: 11, fontWeight: 600, color: '#526663' }}>Lands on</span>
+                      {PAY_RULES.map((x) => <button key={x.id} type="button" className="sp-chip" aria-pressed={ruleOf(r) === x.id} disabled={working} onClick={() => changeRule(r, x.id)} style={{ height: 38 }}>{x.label}</button>)}
+                    </div>
+                  )}
                 </div>
               )}
               {r.detected && (
@@ -336,7 +390,7 @@ export default function Recurring() {
               )}
               {canPay && (
                 <button type="button" className="sp-btn sp-btn-soft sp-btn-sm" disabled={working} onClick={() => markPaid(r)} aria-label={`Mark ${r.description} ${income ? 'received' : 'paid'}`} style={{ alignSelf: 'flex-start', marginLeft: 54 }}>
-                  <Ico d={P.check} size={14} stroke={2.6} />{working ? 'Saving…' : `${income ? 'Mark received' : 'Mark paid'} · next ${format(step(r.due, freqOf(r.frequency), 1), 'd MMM')}`}
+                  <Ico d={P.check} size={14} stroke={2.6} />{working ? 'Saving…' : `${income ? 'Mark received' : 'Mark paid'} · next ${format(stepOn(r.due, r, 1), 'd MMM')}`}
                 </button>
               )}
               {confirm === r.id && (

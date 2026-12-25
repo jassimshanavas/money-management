@@ -66,7 +66,7 @@ export default function Forecast() {
   const mark = async (s) => {
     setBusy(s.key); setError('');
     try {
-      await addRecurringTransaction({ type: s.kind === 'income' ? 'income' : 'expense', description: s.description, category: s.category, amount: s.amount, frequency: s.f.id, nextDue: dayKey(s.next), reminder: s.kind !== 'income', sourceId: String(s.sourceId) });
+      await addRecurringTransaction({ type: s.kind === 'income' ? 'income' : 'expense', description: s.description, category: s.category, amount: s.amount, frequency: s.f.id, nextDue: dayKey(s.next), reminder: s.kind !== 'income', sourceId: String(s.sourceId), ...(s.dayRule ? { dayRule: s.dayRule } : {}) });
       clearTimeout(toastTimer.current);
       setToast({ title: `${s.description} repeats ${s.f.every}`, detail: 'Counted in the forecast from now on', at: Date.now() });
       toastTimer.current = setTimeout(() => setToast(null), 4000);
@@ -257,7 +257,7 @@ export default function Forecast() {
                 <span className="sp-ic" style={{ width: 34, height: 34, background: s.kind === 'income' ? '#DDF3EC' : '#FDF0D5', color: s.kind === 'income' ? '#075E46' : '#7A4700' }}><Ico d={s.kind === 'income' ? ARROW_IN : ARROW_OUT} size={15} stroke={2.6} /></span>
                 <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
                   <strong style={{ fontSize: 14, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.description} <span className="sp-money" style={{ color: s.kind === 'income' ? '#0B7A5C' : '#0A1F1C' }}>{s.kind === 'income' ? '+' : ''}{ms(s.amount)}</span></strong>
-                  <span className="sp-k">{s.f.every} · seen {s.count}×</span>
+                  <span className="sp-k">{s.f.every}{s.dayRule === 'last-working-day' ? ' · last working day' : ''} · seen {s.count}×</span>
                 </span>
                 <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={busy === s.key} onClick={() => mark(s)} aria-label={`Mark ${s.description} as repeating ${s.f.every}`} style={{ height: 38 }}>
                   <Ico d={P.repeat} size={13} stroke={2.6} />{busy === s.key ? 'Saving…' : 'Mark'}

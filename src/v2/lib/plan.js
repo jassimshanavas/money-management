@@ -1,4 +1,4 @@
-import { addMonths, addWeeks, addDays, startOfDay, endOfMonth, differenceInCalendarMonths, differenceInCalendarDays, parseISO, format } from 'date-fns';
+import { addMonths, addWeeks, addDays, startOfDay, endOfMonth, differenceInCalendarMonths, differenceInCalendarDays, parseISO, format, getDaysInMonth } from 'date-fns';
 import { storedDay, toDate } from './finance';
 
 // A month's money plan: what's come in and gone out so far, what the things
@@ -9,6 +9,12 @@ import { storedDay, toDate } from './finance';
 // (description, category, amount, frequency, nextDue, reminder). Two optional
 // fields are new and the classic screen ignores them: type ('income'; absent
 // means spending) and sourceId (the entry it was marked from).
+//
+// dayRule (also new, and optional) says which day of the month an item lands
+// on: 'last-working-day' (the last Monday to Friday, as many salaries are
+// paid) or 'working-day-before' (the day in payDay, or the Friday before it
+// when that is a weekend). nextDue is always saved as the real date, so the
+// classic screen still shows the right day.
 
 export const FREQS = [
   { id: 'monthly', label: 'Monthly', short: 'Monthly', every: 'every month', months: 1 },
@@ -25,6 +31,34 @@ export const step = (date, f, n = 1) => (f.weeks ? addWeeks(date, n * f.weeks) :
 export const kindOf = (r) => (r && r.type === 'income' ? 'income' : 'expense');
 export const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 export const dayKey = (d) => format(d, 'yyyy-MM-dd');
+
+// Which day of the month a repeat lands on. Holidays aren't known, so a
+// working day is Monday to Friday.
+export const PAY_RULES = [
+  { id: 'same', label: 'Same date', hint: 'On the same date every time' },
+  { id: 'last-working-day', label: 'Last working day', hint: 'The last weekday (Mon–Fri) of the month' },
+  { id: 'working-day-before', label: 'Working day before', hint: 'On its date, or the Friday before when that is a weekend' },
+];
+export const ruleOf = (r) => (r && !freqOf(r.frequency).weeks && PAY_RULES.some((x) => x.id === r.dayRule) ? r.dayRule : 'same');
+export const ruleLabel = (r) => PAY_RULES.find((x) => x.id === ruleOf(r)).label;
+const isWeekend = (d) => d.getDay() === 0 || d.getDay() === 6;
+const weekdayOnOrBefore = (d) => { let x = startOfDay(d); while (isWeekend(x)) x = addDays(x, -1); return x; };
+export const lastWorkingDay = (d) => weekdayOnOrBefore(endOfMonth(d));
+// The day an item lands on in the month of `d`, by its rule.
+export function onRule(d, r) {
+  if (!d) return d;
+  const rule = ruleOf(r);
+  if (rule === 'last-working-day') return lastWorkingDay(d);
+  if (rule === 'working-day-before') {
+    const want = Math.max(1, Math.min(31, Number(r.payDay) || d.getDate()));
+    return weekdayOnOrBefore(new Date(d.getFullYear(), d.getMonth(), Math.min(want, getDaysInMonth(d))));
+  }
+  return d;
+}
+// The occurrence n steps after `date` (an occurrence of r), by r's rule.
+export const stepOn = (date, r, n = 1) => onRule(step(date, freqOf(r && r.frequency), n), r);
+// A rule the dates themselves show: every one on its month's last working day.
+export const ruleFromDates = (dates) => (dates.length >= 2 && dates.every((d) => d && differenceInCalendarDays(lastWorkingDay(d), d) === 0) ? 'last-working-day' : null);
 // A name without month names and numbers, so "November salary" and
 // "Salary 12/2026" both read as "salary".
 const MONTHS = /\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)\b/g;
@@ -55,32 +89,46 @@ const categoryOf = (t) => (t.isTransfer ? (t.transferType === 'interest' ? 'Inte
 const NOT_A_REPEAT = /^(bill-payment|emi-)/;
 
 // The occurrences of a series anchored on `anchor` that fall in [start, end].
-export function occurrencesIn(anchor, f, start, end) {
+// With the item `r`, each lands on the day its rule gives.
+export function occurrencesIn(anchor, f, start, end, r) {
   const out = [];
   const a = startOfDay(anchor);
   let n = f.weeks
     ? Math.floor(differenceInCalendarDays(start, a) / (7 * f.weeks)) - 1
-    : Math.floor(differenceInCalendarMonths(start, a) / f.months) - 1;
+    : Math.floor(differenceInCalendarMonths(start, a) / f.months) - 2;
   for (let guard = 0; guard < 80; guard++, n++) {
-    const d = step(a, f, n);
-    if (d > end) break;
-    if (d >= start) out.push(d);
+    const nominal = step(a, f, n);
+    if (nominal > addDays(end, 31)) break;
+    const d = onRule(nominal, r);
+    if (d >= start && d <= end && !out.some((x) => x.getTime() === d.getTime())) out.push(d);
   }
   return out;
 }
 
-// The first occurrence on or after `from`.
-export function nextFrom(anchor, f, from) {
-  let d = startOfDay(anchor);
+// The date an item lands on by its rule near `base`: the closest one that
+// isn't before `from`. So a salary saved as due 1 Jan becomes 31 Dec, the
+// last working day just before it, while that is still to come.
+export function nearestOnRule(base, r, from) {
+  const b = startOfDay(base);
+  const start = startOfDay(from);
+  const near = [-1, 0, 1].map((k) => onRule(addMonths(b, k), r)).filter((d) => d >= start);
+  if (!near.length) return nextFrom(b, freqOf(r && r.frequency), start, r);
+  return near.sort((x, y) => Math.abs(x - b) - Math.abs(y - b))[0];
+}
+
+// The first occurrence on or after `from` (by the rule of `r`, if given).
+export function nextFrom(anchor, f, from, r) {
+  const d = startOfDay(anchor);
   const target = startOfDay(from);
+  const at = (k) => onRule(step(d, f, k), r);
   let n = 0;
-  while (step(d, f, n) < target && n < 2000) n++;
-  while (n > 0 && step(d, f, n - 1) >= target) n--;
-  return step(d, f, n);
+  while (at(n) < target && n < 2000) n++;
+  while (n > 0 && at(n - 1) >= target) n--;
+  return at(n);
 }
 
 // Card EMI instalments post on the statement day, as on the Loans screen.
-function emiPostingDate(loan, entry) {
+export function emiPostingDate(loan, entry) {
   if (!loan || !loan.statementDate) return toDate(entry.emiDate);
   const base = new Date(loan.statementDate);
   if (Number.isNaN(base.getTime())) return toDate(entry.emiDate);
@@ -119,7 +167,7 @@ export function monthPlan({ transactions = [], recurring = [], emiLoans = [], bu
     const f = freqOf(r.frequency);
     const due = storedDay(r.nextDue);
     const anchor = due ? startOfDay(due) : null;
-    const dates = anchor ? occurrencesIn(anchor, f, start, end) : (f.months === 1 ? [null] : []);
+    const dates = anchor ? occurrencesIn(anchor, f, start, end, r) : (f.months === 1 ? [null] : []);
     return { r, f, kind: kindOf(r), amount: Number(r.amount) || 0, anchor, dates, matched: [] };
   });
 
@@ -254,19 +302,28 @@ export function suggestRepeats({ transactions = [], recurring = [], now = new Da
     if (Math.max(...amounts) / Math.max(1, Math.min(...amounts)) > (kind === 'income' ? 1.3 : 1.1)) return;
     const lastOne = recent[recent.length - 1];
     if (differenceInCalendarDays(now, lastOne.d) > mid * 1.6) return;
-    out.push({ key, kind, description: seriesName(lastOne.t.description), category: lastOne.t.category, amount: Number(lastOne.t.amount) || 0, f, next: nextFrom(lastOne.d, f, addDays(startOfDay(now), 1)), count: list.length, sourceId: lastOne.t.id });
+    // Pay that keeps landing on the month's last working day is saved that way.
+    const dayRule = f.months === 1 ? ruleFromDates(recent.map((x) => x.d)) : null;
+    const rule = dayRule ? { frequency: f.id, dayRule } : null;
+    out.push({ key, kind, description: seriesName(lastOne.t.description), category: lastOne.t.category, amount: Number(lastOne.t.amount) || 0, f, next: nextFrom(lastOne.d, f, addDays(startOfDay(now), 1), rule), count: list.length, sourceId: lastOne.t.id, ...(dayRule ? { dayRule } : {}) });
   });
   return out.sort((a, b) => (a.kind === b.kind ? b.amount - a.amount : a.kind === 'income' ? -1 : 1)).slice(0, limit);
 }
 
-// The fields saved for a repeating item, from an entry.
-export function repeatFromEntry({ type, description, category, amount, date, frequency, walletId, sourceId, now = new Date() }) {
+// The fields saved for a repeating item, from an entry. Monthly income
+// received on the month's last working day (as salaries often are) repeats on
+// the last working day, unless dayRule says otherwise.
+export function repeatFromEntry({ type, description, category, amount, date, frequency, walletId, sourceId, dayRule, now = new Date() }) {
   const f = freqOf(frequency);
   const anchor = startOfDay(date instanceof Date ? date : parseISO(date));
+  const rule = dayRule !== undefined ? dayRule
+    : type === 'income' && f.months === 1 && differenceInCalendarDays(lastWorkingDay(anchor), anchor) === 0 ? 'last-working-day' : null;
+  const ruled = rule && rule !== 'same' && !f.weeks ? { frequency: f.id, dayRule: rule, payDay: anchor.getDate() } : null;
   // The entry is one occurrence, so the next one due comes after it (and after today).
   const after = anchor > startOfDay(now) ? anchor : startOfDay(now);
-  const next = nextFrom(anchor, f, addDays(after, 1));
+  const next = nextFrom(anchor, f, addDays(after, 1), ruled);
   const item = { description: seriesName(description) || String(category || '').trim(), category, amount: Number(amount) || 0, frequency: f.id, nextDue: dayKey(next), reminder: type !== 'income', type: type === 'income' ? 'income' : 'expense' };
+  if (ruled) { item.dayRule = ruled.dayRule; if (ruled.dayRule === 'working-day-before') item.payDay = ruled.payDay; }
   if (walletId !== undefined && walletId !== null && walletId !== '') item.walletId = String(walletId);
   if (sourceId !== undefined && sourceId !== null) item.sourceId = String(sourceId);
   return item;

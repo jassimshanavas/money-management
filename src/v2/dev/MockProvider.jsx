@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { AppContext } from '../../context/AppContextFirebase';
 import { calculateTotalCost } from '../../utils/emiCalculator';
+import { billingHistory } from '../lib/finance';
+import { lastWorkingDay } from '../lib/plan';
 
 // Development-only sample data so the Spentro screens can be designed and
 // checked without signing in or touching Firebase. Never shipped: V2App only
@@ -87,7 +89,9 @@ function seed() {
   // yyyy-MM-dd from the date picker, or a full timestamp.
   const dayIn = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const recurringTransactions = [
-    { id: 'rec-netflix', description: 'Netflix', category: 'Entertainment', amount: 649, frequency: 'monthly', nextDue: dayIn(3), reminder: true },
+    { id: 'rec-salary', type: 'income', description: 'Salary', category: 'Salary', amount: 88000, frequency: 'monthly', dayRule: 'last-working-day', reminder: false,
+      nextDue: (() => { const now = new Date(); now.setHours(0, 0, 0, 0); let d = lastWorkingDay(now); if (d < now) d = lastWorkingDay(new Date(now.getFullYear(), now.getMonth() + 1, 1)); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })() },
+    { id: 'rec-netflix', description: 'Netflix', category: 'Entertainment', amount: 649, frequency: 'monthly', nextDue: dayIn(3), reminder: true, walletId: 'w-platinum' },
     { id: 'rec-gym', description: 'Gym membership', category: 'Healthcare', amount: 1500, frequency: 'monthly', nextDue: dayIn(2), reminder: true },
     { id: 'rec-internet', description: 'Internet', category: 'Bills', amount: 999, frequency: 'monthly', nextDue: dayIn(-2), reminder: false },
     { id: 'rec-power', description: 'Electricity bill', category: 'Bills', amount: 2140, frequency: 'monthly', nextDue: ahead(21) + 'T00:00:00.000Z', reminder: true },
@@ -104,6 +108,35 @@ function seed() {
   ];
   // Healthcare has no limit, so Smart budget can suggest a first one.
   const budgets = { Food: 12000, Travel: 8000, Bills: 10000, Shopping: 9000, Entertainment: 5000, Education: 4000, Other: 2000 };
+  // Ten earlier months on the card, a refund, the EMI instalments and the fee
+  // already on it, and older bills paid ten days after each statement, so
+  // Billing history has statements to chart.
+  for (let k = 2; k <= 11; k++) {
+    const b = 30 * k;
+    transactions.push(
+      t(b + 3, 'Food', 1200 + (k % 4) * 350, 'w-platinum', 'Restaurants'),
+      t(b + 8, 'Shopping', 1500 + ((k * 7) % 5) * 900, 'w-platinum', 'Online order'),
+      t(b + 13, 'Travel', 800 + (k % 3) * 1100, 'w-platinum', 'Cabs'),
+      t(b + 19, 'Bills', 1299, 'w-platinum', 'Phone plan'),
+      t(b + 24, 'Entertainment', 499 + (k % 2) * 300, 'w-platinum', 'Movies'),
+    );
+  }
+  transactions.push(t(97, 'Shopping', 1800, 'w-platinum', 'Refund: returned jacket', { type: 'income' }));
+  schedule.filter((e) => e.status === 'paid' && new Date(e.emiDate) <= new Date()).forEach((e) => {
+    const next = new Date(e.emiDate); next.setDate(next.getDate() + 1);
+    transactions.push(
+      { id: `tx-emi-p${e.month}`, type: 'expense', category: 'Bills', amount: e.principalAmount, walletId: 'w-platinum', description: `EMI principal - EMI1096042210 (Month ${e.month})`, date: e.emiDate, tag: 'emi-principal', emiLoanId: 'emi-1', affectsCreditUsed: false, userId: 'demo' },
+      { id: `tx-emi-i${e.month}`, type: 'expense', category: 'Interest', amount: e.interestAmount, walletId: 'w-platinum', description: `EMI interest - EMI1096042210 (Month ${e.month})`, date: e.emiDate, tag: 'emi-interest', emiLoanId: 'emi-1', userId: 'demo' },
+      { id: `tx-emi-g${e.month}`, type: 'expense', category: 'Bills', amount: Math.round(e.igstOnInterest * 100) / 100, walletId: 'w-platinum', description: `IGST on EMI interest - EMI1096042210 (Month ${e.month})`, date: iso(next), tag: 'emi-igst', emiLoanId: 'emi-1', userId: 'demo' },
+    );
+  });
+  transactions.push({ id: 'tx-emi-fee', type: 'expense', category: 'Bills', amount: 299, walletId: 'w-platinum', description: 'Processing fee - EMI1096042210', date: day(40), tag: 'emi-processing-fee', emiLoanId: 'emi-1', emiChargeType: 'processing_fee', userId: 'demo' });
+  const card = wallets.find((w) => w.id === 'w-platinum');
+  const monthAgo = new Date(); monthAgo.setDate(monthAgo.getDate() - 32);
+  billingHistory(card, transactions).filter((c) => !c.isCurrent && c.billedAmount > 0 && c.nextBillingDate < monthAgo).forEach((c, i) => {
+    const paidOn = new Date(c.nextBillingDate); paidOn.setDate(paidOn.getDate() + 10); paidOn.setHours(10, 0, 0, 0);
+    transactions.push({ id: `tx-billpay-${i}`, type: 'income', category: 'Bill Payment', tag: 'bill-payment', amount: c.billedAmount, walletId: 'w-platinum', description: 'Card bill paid', date: iso(paidOn), userId: 'demo' });
+  });
   return { wallets, transactions, emiLoans, notifications, goals, budgets, recurringTransactions, sharedExpenses, receipts, categories: CATEGORIES };
 }
 
