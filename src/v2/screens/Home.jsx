@@ -332,7 +332,7 @@ function CreditCard({ w, m, ms, hide, currency, transactions, open, onToggle, se
     ['Credit limit', m(limit)],
     (w.emiBlockedAmount || 0) > 0 && ['EMI blocked', m(w.emiBlockedAmount)],
     w.hasUnpaidBill && w.unpaidBillAmount > 0 && ['Unpaid bill', m(w.unpaidBillAmount)],
-    (w.currentStatementBalance || 0) > 0 && ['Statement balance', m(w.currentStatementBalance)],
+    (w.currentStatementBalance || 0) > 0 && ['Next statement so far', m(w.currentStatementBalance)],
     w.dueDate && ['Due date', `${format(new Date(w.dueDate), 'd MMM')}${days !== null && days < 14 ? ` (${days >= 0 ? `${days}d` : 'overdue'})` : ''}`],
     Math.abs(carry) > 0.01 && ['Carryforward', `${carry >= 0 ? '+' : ''}${m(carry)}`],
     (w.lastBilledAmount || 0) > 0 && ['Last billed', m(w.lastBilledAmount)],
