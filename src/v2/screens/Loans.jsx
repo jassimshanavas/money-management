@@ -92,6 +92,13 @@ export default function Loans() {
     const generated = transactions.some((t) => t.emiLoanId === loan.id && GENERATED.includes(t.tag));
     return loan.paidEMIs === 0 && !generated && !(loan.upcomingCharges || []).some((c) => c.posted);
   };
+  // Why a loan can't be edited: an instalment is final, a fee on the card can be taken off again.
+  const lockReason = (loan) => {
+    if (!sourceOf(loan)) return "The original purchase can't be found, so the details can't be edited.";
+    const instalments = loan.paidEMIs > 0 || transactions.some((t) => t.emiLoanId === loan.id && t.tag !== 'emi-processing-fee' && GENERATED.includes(t.tag));
+    if (instalments) return 'Details lock once an instalment is on the card.';
+    return 'Locked while the fee is on the card. To change the details, delete the fee entries in History, edit, then add them again.';
+  };
   const sourceOf = (loan) => transactions.find((t) => String(t.id) === String(loan.transactionId));
   const isPosted = (loan, charge) => charge.posted || transactions.some((t) => t.emiLoanId === loan.id && t.tag === 'emi-processing-fee' && t.emiChargeType === charge.key);
   const chargeKey = (loan, charge) => `${loan.id}:${charge.key}`;
@@ -105,7 +112,7 @@ export default function Loans() {
     try {
       await postEMICharge(loan.id, charge.key, chargeDate(loan, charge));
       setEditingCharges((c) => ({ ...c, [k]: false }));
-      say('Charge posted', `${charge.label} · ${m(charge.amount)}`);
+      say('Added to card', `${charge.label} · ${m(charge.amount)}`);
     } catch (err) {
       console.error('Spentro: charge posting failed', err);
       setError("Couldn't post that charge. Check your connection and try again.");
@@ -233,9 +240,9 @@ export default function Loans() {
                 <h2 style={{ margin: '2px 0 0', fontFamily: 'var(--sp-display)', fontSize: 24, fontWeight: 600, overflowWrap: 'anywhere' }}>{loan.transactionDescription}</h2>
                 <div style={{ fontSize: 12, color: '#526663' }}>Booked {fmt(loan.loanBookingDate || loan.loanBookedDate)} · {loan.tenureMonths} months at {loan.interestRatePA}% a year</div>
               </div>
-              <button type="button" onClick={() => setEditingLoan(loan)} disabled={!editable} aria-label={editable ? `Edit EMI for ${loan.transactionDescription}` : 'Edit EMI, locked after charges post'} style={{ flex: 'none', width: 44, height: 44, borderRadius: 999, background: '#EEF5F3', color: editable ? '#0A1F1C' : '#9BAEAA', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Ico d={P.pencil} size={18} /></button>
+              <button type="button" onClick={() => setEditingLoan(loan)} disabled={!editable} aria-label={editable ? `Edit EMI for ${loan.transactionDescription}` : 'Edit EMI, locked'} style={{ flex: 'none', width: 44, height: 44, borderRadius: 999, background: '#EEF5F3', color: editable ? '#0A1F1C' : '#9BAEAA', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Ico d={P.pencil} size={18} /></button>
             </div>
-            {!editable && <div style={{ fontSize: 11, color: '#526663', marginTop: -8 }}>{sourceOf(loan) ? 'Details lock once a charge or instalment has posted.' : "The original purchase can't be found, so the details can't be edited."}</div>}
+            {!editable && <div style={{ fontSize: 11, lineHeight: 1.5, color: '#526663', marginTop: -8 }}>{lockReason(loan)}</div>}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
               {[['Outstanding', ms(loan.outstandingPrincipal || 0)], ['Next EMI', next ? m(next.totalPayable) : 'Completed'], ['Statement day', next ? fmt(postingDate(loan, next), 'd MMM') : '–']].map(([k, v]) => (
@@ -266,15 +273,15 @@ export default function Loans() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                         <span style={{ fontSize: 13, minWidth: 0 }}>
                           <strong>{charge.label}</strong>
-                          <span style={{ display: 'block', fontSize: 11, color: '#526663' }}>{posted ? `Posted on ${fmt(charge.postedDate || charge.scheduledDate)}` : `Date ${fmt(chargeDate(loan, charge) || charge.scheduledDate)} · mark it paid once it shows on your card`}</span>
+                          <span style={{ display: 'block', fontSize: 11, color: '#526663' }}>{posted ? `On the card from ${fmt(charge.postedDate || charge.scheduledDate)}` : `Date ${fmt(chargeDate(loan, charge) || charge.scheduledDate)} · add it when it shows in your card's transactions. This locks the EMI details, so check them first.`}</span>
                         </span>
-                        <span style={{ textAlign: 'right', flex: 'none' }}><strong>{m(charge.amount)}</strong>{posted && <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#076146' }}>Paid</span>}</span>
+                        <span style={{ textAlign: 'right', flex: 'none' }}><strong>{m(charge.amount)}</strong>{posted && <span style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#076146' }}>On card</span>}</span>
                       </div>
                       {editingDate && <input className="sp-input" type="date" aria-label={`${charge.label} date`} value={chargeDate(loan, charge)} onChange={(e) => setChargeDates((c) => ({ ...c, [k]: e.target.value }))} style={{ height: 46 }} />}
                       {!posted && (
                         <div style={{ display: 'flex', gap: 8 }}>
                           <button type="button" className="sp-btn sp-btn-ghost sp-btn-sm" onClick={() => setEditingCharges((c) => ({ ...c, [k]: !editingDate }))} style={{ height: 46 }}>{editingDate ? 'Done' : 'Edit date'}</button>
-                          <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => markPaid(loan, charge)} disabled={busyCharge === k} style={{ flex: 1, height: 46 }}>{busyCharge === k ? 'Posting…' : 'Mark as paid'}</button>
+                          <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => markPaid(loan, charge)} disabled={busyCharge === k} style={{ flex: 1, height: 46 }}>{busyCharge === k ? 'Adding…' : 'Add to card'}</button>
                         </div>
                       )}
                     </div>

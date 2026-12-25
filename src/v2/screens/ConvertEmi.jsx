@@ -256,7 +256,7 @@ export default function ConvertEmi({ entry, loan = null, onClose }) {
       )}
 
       <p style={{ margin: '0 4px', fontSize: 12, lineHeight: 1.5, color: '#526663' }}>
-        The purchase stays in your credit used. Processing-fee charges appear in EMI loans for you to mark as posted, while principal, interest and its IGST post automatically on each statement day.
+        The purchase stays in your credit used. The processing fee and its IGST wait in EMI loans: add them to the card when they show in your card's transactions, while principal, interest and its IGST post automatically on each statement day.
       </p>
       <button type="button" className="sp-btn sp-btn-dark" onClick={convert} disabled={busy || !ok} style={{ width: '100%', height: 58 }}>
         {busy ? (editing ? 'Saving…' : 'Converting…') : editing ? 'Save EMI changes' : `Convert to ${form.tenureMonths} EMIs`}

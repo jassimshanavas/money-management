@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AppContext } from '../../context/AppContextFirebase';
+import { calculateTotalCost } from '../../utils/emiCalculator';
 
 // Development-only sample data so the Spentro screens can be designed and
 // checked without signing in or touching Firebase. Never shipped: V2App only
@@ -158,8 +159,15 @@ export default function MockProvider({ children }) {
       deleteWallet: async (id) => upd((d) => ({ wallets: d.wallets.filter((w) => w.id !== id) })),
       addEMILoan: async (loan) => upd((d) => {
         const id = 'emi' + Date.now();
+        // Same schedule and fee charges as buildEMILoanPayload in the real context.
+        const totals = calculateTotalCost(loan.principalAmount, loan.interestRatePA, loan.tenureMonths, loan.processingFee || 0, loan.igstRate ?? 18, loan.firstEMIDate || loan.statementDate, { loanBookingDate: loan.loanBookingDate, statementDate: loan.statementDate, firstPaymentDate: loan.firstPaymentDate });
+        const on = String(loan.statementDate || '').slice(0, 10);
+        const upcomingCharges = [
+          totals.processingFee > 0 && { key: 'processing_fee', label: 'Processing fee', amount: totals.processingFee, scheduledDate: on, posted: false, postedDate: null },
+          totals.igstOnProcessingFee > 0 && { key: 'processing_fee_igst', label: 'IGST on processing fee', amount: totals.igstOnProcessingFee, scheduledDate: on, posted: false, postedDate: null },
+        ].filter(Boolean);
         return {
-          emiLoans: [...d.emiLoans, { id, ...loan, transactionDescription: (d.transactions.find((t) => t.id === loan.transactionId) || {}).description, loanNumber: 'EMI' + Date.now(), monthlyEMI: 0, outstandingPrincipal: loan.principalAmount, paidEMIs: 0, remainingEMIs: loan.tenureMonths, status: 'active', schedule: [], upcomingCharges: [] }],
+          emiLoans: [...d.emiLoans, { id, ...loan, transactionDescription: (d.transactions.find((t) => t.id === loan.transactionId) || {}).description, loanNumber: 'EMI' + Date.now(), monthlyEMI: totals.monthlyEMI, totalInterest: totals.totalInterest, totalIGSTOnInterest: totals.totalIGSTOnInterest, igstOnProcessingFee: totals.igstOnProcessingFee, totalCost: totals.totalCost, outstandingPrincipal: loan.principalAmount, paidEMIs: 0, remainingEMIs: loan.tenureMonths, status: 'active', schedule: totals.schedule, upcomingCharges }],
           transactions: d.transactions.map((t) => (t.id === loan.transactionId ? { ...t, isEmiConverted: true, emiLoanId: id, excludeFromBilling: true } : t)),
         };
       }),
