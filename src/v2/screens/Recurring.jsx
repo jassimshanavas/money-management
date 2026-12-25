@@ -69,7 +69,7 @@ export default function Recurring() {
   // The entries recorded for each saved item, oldest first.
   const history = useMemo(() => {
     const out = {};
-    tracked.forEach((r) => { try { out[r.id] = entriesOf(r, transactions); } catch (err) { console.error('Spentro: repeat history failed', err); out[r.id] = []; } });
+    tracked.forEach((r) => { try { out[r.id] = entriesOf(r, transactions, tracked); } catch (err) { console.error('Spentro: repeat history failed', err); out[r.id] = []; } });
     return out;
   }, [tracked, transactions]);
   const [histFor, setHistFor] = useState(null);
@@ -188,13 +188,13 @@ export default function Recurring() {
       if (sheet.mode === 'edit') return (history[sheet.id] || []).map((x) => x.date);
       const name = sheet.mode === 'suggest' ? sheet.found.description : sheet.draft.description.trim();
       if (name.length < 3) return [];
-      return entriesOf({ type: sheet.draft.type, description: name, sourceId: sheet.mode === 'suggest' ? sheet.sourceId : null }, transactions).map((x) => x.date);
+      return entriesOf({ type: sheet.draft.type, description: name, sourceId: sheet.mode === 'suggest' ? sheet.sourceId : null, category: sheet.draft.category, amount: parseFloat(sheet.draft.amount) || 0 }, transactions, tracked).map((x) => x.date);
     } catch (err) {
       console.error('Spentro: sheet history failed', err);
       return [];
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sheet && sheet.mode, sheet && sheet.id, sheet && sheet.draft.description, sheet && sheet.draft.type, history, transactions]);
+  }, [sheet && sheet.mode, sheet && sheet.id, sheet && sheet.draft.description, sheet && sheet.draft.type, sheet && sheet.draft.category, sheet && sheet.draft.amount, history, transactions, tracked]);
 
   const saveSheet = async (fields) => {
     if (!sheet || busy) return;
@@ -854,7 +854,8 @@ function RepeatHistory({ r, seen, m, ms, today, onLearn, working }) {
   let tip = null;
   if (st && f.average && st.average !== f.days) tip = { text: `Your entries now come about every ${st.average} days; this repeat still uses ${f.days}.`, action: `Use ${st.average} days` };
   else if (st && !f.average && st.count >= 2 && Math.abs(st.average - sched) > Math.max(3, sched * 0.2)) tip = { text: `Your entries come about every ${st.average} days, not ${f.every}.`, action: 'Use the average gap' };
-  const rows = [...seen].reverse().map((x, i, arr) => ({ ...x, gap: i < arr.length - 1 ? differenceInCalendarDays(x.date, arr[i + 1].date) : null }));
+  const rows = [...seen].reverse().map((x, i, arr) => ({ ...x, gap: i < arr.length - 1 ? differenceInCalendarDays(x.date, arr[i + 1].date) : null, as: x.loose ? [...new Set(x.entries.map((t) => String(t.description || '').trim()).filter((n) => n && n.toLowerCase() !== String(r.description || '').trim().toLowerCase()))].join(', ') : '' }));
+  const looseCount = rows.filter((x) => x.as).length;
   const list = all ? rows : rows.slice(0, 5);
   return (
     <div className="sp-rise" aria-label={`${r.description} history`} style={{ marginTop: 2, padding: 14, borderRadius: 20, background: '#F7FAF9', border: '1px solid #E4EEEB', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -889,10 +890,14 @@ function RepeatHistory({ r, seen, m, ms, today, onLearn, working }) {
             </div>
           )}
           {!tip && f.average && <span style={{ fontSize: 12, color: '#526663' }}>The gap is learnt from these entries each time you mark it {income ? 'received' : 'paid'}.</span>}
+          {looseCount > 0 && <span style={{ fontSize: 12, lineHeight: 1.45, color: '#526663' }}>{looseCount === 1 ? '1 entry is' : `${looseCount} entries are`} saved under another name. {looseCount === 1 ? 'It counts' : 'They count'} because the category, the amount and a word of the name match.</span>}
           <div role="list" aria-label={`${r.description} entries`} style={{ display: 'flex', flexDirection: 'column' }}>
             {list.map((x) => (
-              <div role="listitem" key={x.date.getTime()} style={{ minHeight: 40, display: 'flex', alignItems: 'center', gap: 10, borderBottom: '1px solid #EAF1EF', fontSize: 12.5 }}>
-                <span style={{ flex: 1, minWidth: 0, color: '#0A1F1C', fontWeight: 500 }}>{format(x.date, 'EEE d MMM yyyy')}</span>
+              <div role="listitem" key={x.date.getTime()} style={{ minHeight: 40, padding: x.as ? '6px 0' : 0, display: 'flex', alignItems: 'center', gap: 10, borderBottom: '1px solid #EAF1EF', fontSize: 12.5 }}>
+                <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <span style={{ color: '#0A1F1C', fontWeight: 500 }}>{format(x.date, 'EEE d MMM yyyy')}</span>
+                  {x.as && <span style={{ fontSize: 11, lineHeight: 1.35, color: '#4B3A9E', overflowWrap: 'anywhere' }}>Saved as "{x.as}"</span>}
+                </span>
                 {x.gap !== null && <span style={{ fontSize: 11, color: '#526663', whiteSpace: 'nowrap' }}>{x.gap} days after</span>}
                 <strong className="sp-money" style={{ minWidth: 76, textAlign: 'right', whiteSpace: 'nowrap', color: income ? '#0B7A5C' : '#0A1F1C' }}>{income ? '+' : ''}{m(x.amount)}</strong>
               </div>

@@ -115,24 +115,48 @@ export function resumeFrom(r, from) {
 
 // The entries recorded for a repeat: the one it was set up from and others of
 // the same kind and name (month names and numbers aside). Entries on one day
-// are one occurrence. Oldest first: [{ date, amount, entries }].
-export function entriesOf(r, transactions) {
+// are one occurrence. An entry saved under another name counts too when it
+// has the repeat's category, nearly its amount and a word of its name, and
+// isn't close to another of its dates or another repeat's own: "Google One"
+// for "Google One Subscription", "Jio fiber" for "Jio wifi" (marked loose).
+// Oldest first: [{ date, amount, entries, loose }].
+export function entriesOf(r, transactions, others = []) {
   if (!r || (!norm(r.description) && r.sourceId == null)) return [];
   const kind = kindOf(r);
+  const own = (t) => (r.sourceId != null && String(t.id) === String(r.sourceId)) || sameName(t.description, r.description);
+  const pool = (transactions || []).filter((t) => t && !t.isEmiConverted && !NOT_A_REPEAT.test(t.tag || '') && (kind === 'income' ? isIncome(t) : isSpend(t)) && whenOf(t));
   const byDay = new Map();
-  (transactions || []).forEach((t) => {
-    if (!t || t.isEmiConverted || NOT_A_REPEAT.test(t.tag || '')) return;
-    if (kind === 'income' ? !isIncome(t) : !isSpend(t)) return;
-    if (!(r.sourceId != null && String(t.id) === String(r.sourceId)) && !sameName(t.description, r.description)) return;
-    const d = whenOf(t);
-    if (!d) return;
-    const day = startOfDay(d);
+  const add = (t, loose) => {
+    const day = startOfDay(whenOf(t));
     const k = day.getTime();
-    const at = byDay.get(k) || { date: day, amount: 0, entries: [] };
+    const at = byDay.get(k) || { date: day, amount: 0, entries: [], loose: false };
     at.amount += Number(t.amount) || 0;
     at.entries.push(t);
+    at.loose = at.loose || loose;
     byDay.set(k, at);
-  });
+  };
+  const named = pool.filter(own);
+  named.forEach((t) => add(t, false));
+  const words = keyWords(r.description);
+  const sorted = named.map((t) => Number(t.amount) || 0).sort((a, b) => a - b);
+  const refs = [Number(r.amount) || 0, sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0].filter((a) => a > 0);
+  if (words.length && r.category && refs.length) {
+    const f = freqFor(r);
+    const span = f.days || (f.weeks ? f.weeks * 7 : f.months * 30.44);
+    const near = Math.max(2, Math.round(span * 0.3));
+    const rest = (others || []).filter((o) => o && o !== r && (o.id == null || o.id !== r.id) && kindOf(o) === kind);
+    const theirs = (t) => rest.some((o) => (o.sourceId != null && String(t.id) === String(o.sourceId)) || sameName(t.description, o.description));
+    const taken = [...byDay.values()].map((x) => x.date);
+    pool
+      .filter((t) => t.category === r.category && refs.some((a) => Math.abs((Number(t.amount) || 0) - a) <= Math.max(1, a * 0.04)) && !own(t) && keyWords(t.description).some((w) => words.includes(w)) && !theirs(t))
+      .sort((a, b) => whenOf(a) - whenOf(b))
+      .forEach((t) => {
+        const day = startOfDay(whenOf(t));
+        if (taken.some((x) => Math.abs(differenceInCalendarDays(x, day)) < near)) return;
+        taken.push(day);
+        add(t, true);
+      });
+  }
   return [...byDay.values()].sort((a, b) => a.date - b.date);
 }
 // The gaps in days between dates (oldest first), and their average over the
@@ -160,6 +184,10 @@ export const seriesName = (s) => {
   const raw = String(s || '').trim();
   return loose && loose !== norm(raw) ? loose.charAt(0).toUpperCase() + loose.slice(1) : raw;
 };
+// The words of a name that say what it is for, leaving out ones that only say
+// what kind of payment it is ("bill", "subscription") or whose ("me").
+const FILLER = new Set(['bill', 'bills', 'sub', 'subs', 'subscription', 'subscriptions', 'recharge', 'payment', 'pay', 'paid', 'renewal', 'renew', 'monthly', 'yearly', 'annual', 'plan', 'fee', 'fees', 'charge', 'charges', 'for', 'the', 'of', 'to', 'and', 'my', 'me', 'mine', 'new', 'online', 'auto', 'autopay']);
+export const keyWords = (s) => [...new Set(norm(s).replace(/(\p{L})-(\p{L})/gu, '$1$2').replace(MONTHS, ' ').replace(/[^\p{L} ]+/gu, ' ').split(' ').filter((w) => w.length >= 2 && !FILLER.has(w)))];
 const sameName = (a, b) => {
   if (!norm(a) || !norm(b)) return false;
   if (norm(a) === norm(b)) return true;
@@ -385,9 +413,12 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
   const known = new Set((recurring || []).filter(Boolean).map((r) => repeatKey(kindOf(r), r.description)));
   const hidden = new Set(dismissed || []);
   const since = addMonths(now, -14);
+  // Entries a saved repeat already counts, under its name or another.
+  const claimed = new Set();
+  (recurring || []).filter(Boolean).forEach((r) => entriesOf(r, transactions, recurring).forEach((x) => x.entries.forEach((t) => claimed.add(t))));
   const groups = {};
   (transactions || []).forEach((t) => {
-    if (!t || !(isSpend(t) || isIncome(t)) || t.isTransfer || t.isEmiConverted || NOT_A_REPEAT.test(t.tag || '')) return;
+    if (!t || !(isSpend(t) || isIncome(t)) || t.isTransfer || t.isEmiConverted || NOT_A_REPEAT.test(t.tag || '') || claimed.has(t)) return;
     const name = looseName(t.description) || norm(t.description);
     if (!name) return;
     const d = whenOf(t);
