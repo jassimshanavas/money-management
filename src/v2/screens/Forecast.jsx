@@ -1,17 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { format, subMonths, addMonths, getDaysInMonth } from 'date-fns';
 import { useApp } from '../../hooks/useAppContext';
 import { forecastNextMonth } from '../../utils/intelligence';
 import { getTransactionsForMonth, getCategoryTotals, calculateTotals } from '../../utils/helpers';
-import { Link } from '../router';
-import { BackLink, Ico, Seg, Toast, WAVE } from '../ui/kit';
+import { Link, navigate } from '../router';
+import { BackLink, Ico, Seg, WAVE } from '../ui/kit';
 import { P } from '../ui/icons';
 import { catLook } from '../lib/look';
 import { money, moneyShort } from '../lib/finance';
 import { OutlookChart } from '../ui/charts';
 import { useCountUp } from '../ui/pace';
 import { FlowBars, MonthTimeline, PlanBar, Swatch, ARROW_IN, ARROW_OUT } from '../ui/plan';
-import { monthPlan, usualUnbudgeted, suggestRepeats, dayKey } from '../lib/plan';
+import { monthPlan, usualUnbudgeted, suggestRepeats } from '../lib/plan';
+import { useNotRepeats } from '../lib/notRepeats';
 
 // What this month and next month are likely to leave over. Income and bills
 // the person marked as repeating (Recurring) are counted at their own
@@ -33,7 +34,7 @@ const STATUS = {
 };
 
 export default function Forecast() {
-  const { transactions = [], currency, categories = [], recurringTransactions = [], emiLoans = [], budgets = {}, addRecurringTransaction } = useApp();
+  const { transactions = [], currency, categories = [], recurringTransactions = [], emiLoans = [], budgets = {} } = useApp();
   const m = (v) => money(v, currency);
   const ms = (v) => moneyShort(v, currency);
   const now = new Date();
@@ -53,28 +54,15 @@ export default function Forecast() {
   }, [transactions, recurringTransactions, emiLoans, budgets, categories, monthKey]);
   const plan = plans[which];
   const usual = useMemo(() => usualUnbudgeted({ transactions, budgets, categories, now: new Date() }), [transactions, budgets, categories]);
-  const ideas = useMemo(() => suggestRepeats({ transactions, recurring: recurringTransactions, now: new Date() }), [transactions, recurringTransactions]);
+  const notRepeats = useNotRepeats();
+  const ideas = useMemo(() => suggestRepeats({ transactions, recurring: recurringTransactions, dismissed: notRepeats.list, now: new Date() }), [transactions, recurringTransactions, notRepeats.list]);
   const saved = useCountUp(Math.abs(plan.savings));
   const [picked, setPicked] = useState(null);
   useEffect(() => setPicked(null), [which]);
 
-  const [toast, setToast] = useState(null);
-  const [busy, setBusy] = useState(null);
-  const [error, setError] = useState('');
-  const toastTimer = useRef(null);
-  useEffect(() => () => clearTimeout(toastTimer.current), []);
-  const mark = async (s) => {
-    setBusy(s.key); setError('');
-    try {
-      await addRecurringTransaction({ type: s.kind === 'income' ? 'income' : 'expense', description: s.description, category: s.category, amount: s.amount, frequency: s.f.id, nextDue: dayKey(s.next), reminder: s.kind !== 'income', sourceId: String(s.sourceId), ...(s.dayRule ? { dayRule: s.dayRule } : {}) });
-      clearTimeout(toastTimer.current);
-      setToast({ title: `${s.description} repeats ${s.f.every}`, detail: 'Counted in the forecast from now on', at: Date.now() });
-      toastTimer.current = setTimeout(() => setToast(null), 4000);
-    } catch (err) {
-      console.error('Spentro: mark repeat failed', err);
-      setError("Couldn't save it. Check your connection and try again.");
-    } finally { setBusy(null); }
-  };
+  // A found repeat is set up in Recurring, where how often, which day and
+  // how long are picked.
+  const setUp = (s) => navigate(`/recurring?suggest=${encodeURIComponent(s.key)}`);
 
   const days = getDaysInMonth(plan.start);
   const daysLeft = plan.isCurrent ? days - plan.today + 1 : days;
@@ -259,13 +247,12 @@ export default function Forecast() {
                   <strong style={{ fontSize: 14, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.description} <span className="sp-money" style={{ color: s.kind === 'income' ? '#0B7A5C' : '#0A1F1C' }}>{s.kind === 'income' ? '+' : ''}{ms(s.amount)}</span></strong>
                   <span className="sp-k">{s.f.every}{s.dayRule === 'last-working-day' ? ' · last working day' : ''} · seen {s.count}×</span>
                 </span>
-                <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={busy === s.key} onClick={() => mark(s)} aria-label={`Mark ${s.description} as repeating ${s.f.every}`} style={{ height: 38 }}>
-                  <Ico d={P.repeat} size={13} stroke={2.6} />{busy === s.key ? 'Saving…' : 'Mark'}
+                <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => setUp(s)} aria-label={`Set up ${s.description} as repeating`} style={{ height: 38 }}>
+                  <Ico d={P.repeat} size={13} stroke={2.6} />Set up
                 </button>
               </div>
             ))}
           </div>
-          {error && <p style={{ margin: '8px 6px 0', fontSize: 12, color: '#9F3412' }}>{error}</p>}
         </section>
       )}
 
@@ -405,7 +392,6 @@ export default function Forecast() {
         </div>
       </section>
       <div className="sp-spacer" />
-      {toast && <Toast key={toast.at} title={toast.title} detail={toast.detail} />}
     </>
   );
 }

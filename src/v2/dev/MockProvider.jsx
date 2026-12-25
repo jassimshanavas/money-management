@@ -60,6 +60,8 @@ function seed() {
   transactions.push(
     t(14, 'Entertainment', 119, 'w-everyday', 'Spotify'), t(44, 'Entertainment', 119, 'w-everyday', 'Spotify'), t(74, 'Entertainment', 119, 'w-everyday', 'Spotify'),
     t(38, 'Entertainment', 649, 'w-everyday', 'Netflix'),
+    // Two same-price orders a month apart: found, but likely chance.
+    t(16, 'Food', 486, 'w-everyday', 'Swiggy Instamart'), t(46, 'Food', 486, 'w-everyday', 'Swiggy Instamart'),
   );
   const sum = (k) => schedule.reduce((a, e) => a + e[k], 0);
   const emiLoans = [
@@ -97,6 +99,10 @@ function seed() {
     { id: 'rec-power', description: 'Electricity bill', category: 'Bills', amount: 2140, frequency: 'monthly', nextDue: ahead(21) + 'T00:00:00.000Z', reminder: true },
     { id: 'rec-water', description: 'Water bill', category: 'Bills', amount: 780, frequency: 'bimonthly', nextDue: dayIn(24), reminder: true, type: 'expense' },
     { id: 'rec-insure', description: 'Health insurance', category: 'Healthcare', amount: 14400, frequency: 'yearly', nextDue: new Date(Date.now() + 100 * 86400000).toISOString(), reminder: false },
+    // One with an end, one paused and one ended early.
+    { id: 'rec-course', description: 'Spanish course', category: 'Education', amount: 2500, frequency: 'monthly', nextDue: dayIn(9), endsOn: dayIn(70), reminder: true },
+    { id: 'rec-hotstar', description: 'Hotstar', category: 'Entertainment', amount: 299, frequency: 'monthly', nextDue: dayIn(-6), reminder: true, paused: true, pausedOn: dayIn(-10) },
+    { id: 'rec-oldphone', description: 'Old phone plan', category: 'Bills', amount: 399, frequency: 'monthly', nextDue: dayIn(12), endsOn: dayIn(-20), stoppedOn: dayIn(-19), reminder: false },
   ];
   const sharedExpenses = [
     { id: 'split-olive', description: 'Dinner at Olive', totalAmount: 4800, category: 'Food', date: day(8), createdAt: day(8), participants: [{ name: 'You', amount: 1200, paid: true }, { name: 'Riya', amount: 1200, paid: true }, { name: 'Sam', amount: 1200, paid: false }, { name: 'Dev', amount: 1200, paid: false }] },
@@ -144,7 +150,7 @@ export default function MockProvider({ children }) {
   const [data, setData] = useState(seed);
   const [selectedWallet, setSelectedWallet] = useState('w-everyday');
   // ?savefail makes saving the currency, profile name or a budget fail.
-  const [prefs, setPrefs] = useState({ currency: 'INR', darkMode: false, name: 'Alex Morgan' });
+  const [prefs, setPrefs] = useState({ currency: 'INR', darkMode: false, name: 'Alex Morgan', settings: { notifications: true, aiInsights: true } });
   const [ui, setUi] = useState({ searchQuery: '', filterCategory: 'All', filterWallet: 'All', dateRange: { from: null, to: null }, sortBy: 'date', sortOrder: 'desc' });
 
   const value = useMemo(() => {
@@ -153,7 +159,7 @@ export default function MockProvider({ children }) {
       user: { uid: 'demo', displayName: prefs.name, email: 'alex@example.com', providerData: [{ providerId: 'google.com' }] },
       userData: { name: prefs.name, email: 'alex@example.com', currency: prefs.currency, createdAt: '2026-01-12T16:11:00.000Z' },
       loading: false, dataLoading: false, currency: prefs.currency, darkMode: prefs.darkMode, categories: CATEGORIES, selectedWallet,
-      recurringTransactions: [], sharedExpenses: [], receipts: [], settings: { notifications: true, aiInsights: true },
+      recurringTransactions: [], sharedExpenses: [], receipts: [], settings: prefs.settings,
       ...data, ...ui,
       setSelectedWallet,
       addTransaction: async (tx) => upd((d) => ({ transactions: [{ ...tx, id: 'tx' + Date.now() + Math.random(), walletId: String(tx.walletId || selectedWallet), date: tx.date || new Date().toISOString() }, ...d.transactions] })),
@@ -235,6 +241,7 @@ export default function MockProvider({ children }) {
         if (new URLSearchParams(window.location.search).has('savefail')) throw new Error('Sample failure');
       },
       toggleDarkMode: () => setPrefs((p) => ({ ...p, darkMode: !p.darkMode })),
+      updateSettings: (u) => setPrefs((p) => ({ ...p, settings: { ...p.settings, ...u } })),
       saveProfileName: async (uid, name) => {
         await new Promise((r) => setTimeout(r, 300));
         if (new URLSearchParams(window.location.search).has('savefail')) throw new Error('Sample failure');

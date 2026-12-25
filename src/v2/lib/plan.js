@@ -15,6 +15,11 @@ import { storedDay, toDate } from './finance';
 // paid) or 'working-day-before' (the day in payDay, or the Friday before it
 // when that is a weekend). nextDue is always saved as the real date, so the
 // classic screen still shows the right day.
+//
+// A repeat can also be paused (paused: true, pausedOn) or have an end:
+// endsOn is the last day it can land on, so it has ended once its next date
+// is after that; stoppedOn says the person ended it early. The classic screen
+// ignores these fields too.
 
 export const FREQS = [
   { id: 'monthly', label: 'Monthly', short: 'Monthly', every: 'every month', months: 1 },
@@ -57,6 +62,41 @@ export function onRule(d, r) {
 }
 // The occurrence n steps after `date` (an occurrence of r), by r's rule.
 export const stepOn = (date, r, n = 1) => onRule(step(date, freqOf(r && r.frequency), n), r);
+// A repeat's state: 'active', 'paused' (no dates until it is resumed) or
+// 'ended' (its next date is after its last day).
+const dayOnly = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? parseISO(v) : null);
+export const endOf = (r) => (r ? dayOnly(r.endsOn) : null);
+export function statusOf(r) {
+  if (!r) return 'ended';
+  if (r.paused) return 'paused';
+  const end = endOf(r);
+  const due = storedDay(r.nextDue);
+  return end && due && startOfDay(due) > end ? 'ended' : 'active';
+}
+export const isLive = (r) => statusOf(r) === 'active';
+export const liveRepeats = (list) => (list || []).filter((r) => r && isLive(r));
+// The date k occurrences after `first` (k = 0 is `first`), counted from
+// `first` itself so a 31st doesn't drift to the 28th.
+export const nthOn = (first, r, k) => (k === 0 ? startOfDay(first) : stepOn(startOfDay(first), r, k));
+// How many dates are left from `first` up to the item's last day (null when
+// it has no end).
+export function timesLeft(r, first) {
+  const end = endOf(r);
+  if (!end || !first) return null;
+  let n = 0;
+  while (n < 600 && nthOn(first, r, n) <= end) n++;
+  return n;
+}
+// The first date on or after `from`, going on from the item's saved date:
+// where a paused or ended item picks up again.
+export function resumeFrom(r, from) {
+  const due = storedDay(r && r.nextDue);
+  const start = startOfDay(from);
+  if (!due) return start;
+  const d = startOfDay(due);
+  return d >= start ? d : nextFrom(d, freqOf(r.frequency), start, r);
+}
+
 // A rule the dates themselves show: every one on its month's last working day.
 export const ruleFromDates = (dates) => (dates.length >= 2 && dates.every((d) => d && differenceInCalendarDays(lastWorkingDay(d), d) === 0) ? 'last-working-day' : null);
 // A name without month names and numbers, so "November salary" and
@@ -163,11 +203,13 @@ export function monthPlan({ transactions = [], recurring = [], emiLoans = [], bu
   });
 
   // Repeating items and their occurrences this month.
-  const items = (recurring || []).filter((r) => r && (Number(r.amount) || 0) > 0).map((r) => {
+  // A paused item adds nothing; one with an end adds nothing after it.
+  const items = (recurring || []).filter((r) => r && (Number(r.amount) || 0) > 0 && !r.paused).map((r) => {
     const f = freqOf(r.frequency);
     const due = storedDay(r.nextDue);
     const anchor = due ? startOfDay(due) : null;
-    const dates = anchor ? occurrencesIn(anchor, f, start, end, r) : (f.months === 1 ? [null] : []);
+    const stop = endOf(r);
+    const dates = (anchor ? occurrencesIn(anchor, f, start, end, r) : (f.months === 1 ? [null] : [])).filter((d) => !stop || !d || d <= stop);
     return { r, f, kind: kindOf(r), amount: Number(r.amount) || 0, anchor, dates, matched: [] };
   });
 
@@ -274,10 +316,24 @@ export function usualUnbudgeted({ transactions = [], budgets = {}, categories = 
 }
 
 // Entries that look like they repeat but aren't marked: the same name about a
-// month (or two or three) apart, at a steady amount, and seen lately.
-export function suggestRepeats({ transactions = [], recurring = [], now = new Date(), limit = 4 }) {
-  const known = new Set((recurring || []).filter(Boolean).map((r) => `${kindOf(r)}|${looseName(r.description) || norm(r.description)}`));
-  const since = addMonths(now, -8);
+// week, a month (or two, three, six) or a year apart, at a similar amount, and
+// seen lately. They are only suggestions: the person sets one up or says it
+// isn't a repeat (`dismissed` holds those keys). Each comes with what it was
+// found from: the dates and amounts seen. Seen only twice, or at amounts that
+// differ a lot, it may be chance (`sure: false`).
+const GAPS = [
+  { f: 'weekly', lo: 6, hi: 8 },
+  { f: 'monthly', lo: 25, hi: 35 },
+  { f: 'bimonthly', lo: 55, hi: 66 },
+  { f: 'quarterly', lo: 85, hi: 97 },
+  { f: 'halfyearly', lo: 170, hi: 195 },
+  { f: 'yearly', lo: 350, hi: 380 },
+];
+export const repeatKey = (kind, description) => `${kind === 'income' ? 'income' : 'expense'}|${looseName(description) || norm(description)}`;
+export function suggestRepeats({ transactions = [], recurring = [], dismissed = [], now = new Date(), limit = 4 }) {
+  const known = new Set((recurring || []).filter(Boolean).map((r) => repeatKey(kindOf(r), r.description)));
+  const hidden = new Set(dismissed || []);
+  const since = addMonths(now, -14);
   const groups = {};
   (transactions || []).forEach((t) => {
     if (!t || !(isSpend(t) || isIncome(t)) || t.isTransfer || t.isEmiConverted || NOT_A_REPEAT.test(t.tag || '')) return;
@@ -289,25 +345,44 @@ export function suggestRepeats({ transactions = [], recurring = [], now = new Da
     (groups[key] = groups[key] || []).push({ t, d });
   });
   const out = [];
-  Object.entries(groups).forEach(([key, list]) => {
-    if (known.has(key) || list.length < 2) return;
-    list.sort((a, b) => a.d - b.d);
-    const recent = list.slice(-4);
+  Object.entries(groups).forEach(([key, all]) => {
+    if (known.has(key) || hidden.has(key) || all.length < 2) return;
+    all.sort((a, b) => a.d - b.d);
+    // One a day at most: two entries on one day are one occurrence.
+    const list = all.filter((x, i) => i === 0 || differenceInCalendarDays(x.d, all[i - 1].d) > 0);
+    if (list.length < 2) return;
+    const recent = list.slice(-6);
     const gaps = recent.slice(1).map((x, i) => differenceInCalendarDays(x.d, recent[i].d));
     const mid = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
-    const f = mid >= 25 && mid <= 35 ? BY_ID.monthly : mid >= 55 && mid <= 66 ? BY_ID.bimonthly : mid >= 85 && mid <= 97 ? BY_ID.quarterly : null;
-    if (!f || gaps.some((g) => Math.abs(g - mid) > mid * 0.25)) return;
-    const amounts = recent.map((x) => Number(x.t.amount) || 0);
+    const band = GAPS.find((g) => mid >= g.lo && mid <= g.hi);
+    if (!band || gaps.some((g) => Math.abs(g - mid) > Math.max(3, mid * 0.25))) return;
+    const f = BY_ID[band.f];
     const kind = list[0].t.type;
-    if (Math.max(...amounts) / Math.max(1, Math.min(...amounts)) > (kind === 'income' ? 1.3 : 1.1)) return;
+    const amounts = recent.map((x) => Number(x.t.amount) || 0);
+    const low = Math.min(...amounts);
+    const high = Math.max(...amounts);
+    const spread = high / Math.max(1, low);
+    // Two alike could be chance, so they must match closely; more can vary
+    // (an electricity bill), within reason.
+    if (spread > (recent.length >= 3 ? 1.6 : 1.15)) return;
     const lastOne = recent[recent.length - 1];
-    if (differenceInCalendarDays(now, lastOne.d) > mid * 1.6) return;
+    if (differenceInCalendarDays(now, lastOne.d) > mid * 1.6 + 3) return;
+    const varies = spread > (kind === 'income' ? 1.05 : 1.02);
+    const average = amounts.reduce((s2, v) => s2 + v, 0) / amounts.length;
     // Pay that keeps landing on the month's last working day is saved that way.
     const dayRule = f.months === 1 ? ruleFromDates(recent.map((x) => x.d)) : null;
-    const rule = dayRule ? { frequency: f.id, dayRule } : null;
-    out.push({ key, kind, description: seriesName(lastOne.t.description), category: lastOne.t.category, amount: Number(lastOne.t.amount) || 0, f, next: nextFrom(lastOne.d, f, addDays(startOfDay(now), 1), rule), count: list.length, sourceId: lastOne.t.id, ...(dayRule ? { dayRule } : {}) });
+    const rule = { frequency: f.id, ...(dayRule ? { dayRule } : {}) };
+    out.push({
+      key, kind, description: seriesName(lastOne.t.description), category: lastOne.t.category,
+      amount: varies ? Math.round(average) : Number(lastOne.t.amount) || 0,
+      f, next: nextFrom(lastOne.d, f, addDays(startOfDay(now), 1), rule), count: list.length, sourceId: lastOne.t.id,
+      walletId: lastOne.t.walletId != null ? String(lastOne.t.walletId) : null,
+      seen: recent.map((x) => ({ date: x.d, amount: Number(x.t.amount) || 0 })),
+      low, high, varies, sure: list.length >= 3 && spread <= 1.3,
+      ...(dayRule ? { dayRule } : {}),
+    });
   });
-  return out.sort((a, b) => (a.kind === b.kind ? b.amount - a.amount : a.kind === 'income' ? -1 : 1)).slice(0, limit);
+  return out.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'income' ? -1 : 1) : a.sure !== b.sure ? (a.sure ? -1 : 1) : b.amount * perMonth(b.f) - a.amount * perMonth(a.f))).slice(0, limit);
 }
 
 // The fields saved for a repeating item, from an entry. Monthly income

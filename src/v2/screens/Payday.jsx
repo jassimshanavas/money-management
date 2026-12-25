@@ -1,11 +1,12 @@
-import React, { useMemo, useRef, useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import { format, differenceInCalendarDays } from 'date-fns';
 import { useApp } from '../../hooks/useAppContext';
 import { Link, navigate } from '../router';
-import { BackLink, Ico, Note, Toast, WAVE } from '../ui/kit';
+import { BackLink, Ico, Note, WAVE } from '../ui/kit';
 import { P } from '../ui/icons';
 import { money, moneyShort } from '../lib/finance';
-import { freqOf, ruleOf, ruleLabel, suggestRepeats, dayKey } from '../lib/plan';
+import { freqOf, ruleOf, ruleLabel, suggestRepeats, kindOf, statusOf } from '../lib/plan';
+import { useNotRepeats } from '../lib/notRepeats';
 import { paydays } from '../lib/payday';
 import { PaydayChart, SERIES } from '../ui/charts';
 import useBillingSync from '../lib/useBillingSync';
@@ -28,37 +29,24 @@ const readLikely = () => { try { return localStorage.getItem('spentro.payday.lik
 
 export default function Payday() {
   useBillingSync();
-  const { wallets = [], transactions = [], emiLoans = [], recurringTransactions = [], currency, addRecurringTransaction } = useApp();
+  const { wallets = [], transactions = [], emiLoans = [], recurringTransactions = [], currency } = useApp();
+  const notRepeats = useNotRepeats();
   const m = (v) => money(v, currency);
   const ms = (v) => moneyShort(v, currency);
   const [likely, setLikelyState] = useState(readLikely);
   const setLikely = (v) => { setLikelyState(v); try { localStorage.setItem('spentro.payday.likely', v ? 'on' : 'off'); } catch { /* not kept */ } };
   const plan = useMemo(() => paydays({ wallets, transactions, emiLoans, recurring: recurringTransactions, now: new Date(), likely }), [wallets, transactions, emiLoans, recurringTransactions, likely]);
   const [picked, setPicked] = useState(null);
-  const [toast, setToast] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const timer = useRef(null);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const say = (title, detail) => { clearTimeout(timer.current); setToast({ title, detail, at: Date.now() }); timer.current = setTimeout(() => setToast(null), 5000); };
 
   const windows = plan.windows;
   const index = Math.max(0, windows.findIndex((w) => w.key === picked));
   const w = windows[index] || null;
   const pay = plan.pay;
 
-  // No pay marked yet: offer the salary found in the history, or the form.
-  const found = useMemo(() => (pay ? [] : suggestRepeats({ transactions, recurring: recurringTransactions, now: new Date(), limit: 8 }).filter((s) => s.kind === 'income' && s.f.months)), [pay, transactions, recurringTransactions]);
-  const useFound = async (s) => {
-    setBusy(true); setError('');
-    try {
-      await addRecurringTransaction({ type: 'income', description: s.description, category: s.category, amount: s.amount, frequency: s.f.id, nextDue: dayKey(s.next), reminder: false, sourceId: String(s.sourceId), ...(s.dayRule ? { dayRule: s.dayRule } : {}) });
-      say(`${s.description} marked as repeating`, `Next expected ${format(s.next, 'EEE d MMM')}`);
-    } catch (err) {
-      console.error('Spentro: mark pay failed', err);
-      setError("Couldn't save it. Check your connection and try again.");
-    } finally { setBusy(false); }
-  };
+  // No pay set up yet: point to the income found in the entries, which is
+  // set up (how often, which day, how long) in Recurring.
+  const found = useMemo(() => (pay ? [] : suggestRepeats({ transactions, recurring: recurringTransactions, dismissed: notRepeats.list, now: new Date(), limit: 12 }).filter((s) => s.kind === 'income' && s.f.months).slice(0, 2)), [pay, transactions, recurringTransactions, notRepeats.list]);
+  const resting = pay ? null : (recurringTransactions || []).find((r) => r && kindOf(r) === 'income' && statusOf(r) !== 'active');
 
   const top = (
     <>
@@ -79,20 +67,25 @@ export default function Payday() {
         {top}
         <section className="sp-card sp-empty sp-rise sp-d1" style={{ marginTop: 18 }}>
           <span className="sp-ic" style={{ width: 64, height: 64, background: '#DDF3EC', color: '#075E46' }}><Ico d={P.calendar} size={26} /></span>
-          <strong style={{ fontSize: 16, fontWeight: 600 }}>Mark your salary as repeating</strong>
-          <span style={{ fontSize: 13, color: '#526663', lineHeight: 1.5 }}>Spentro works out each pay from it, on its own day: the same date, or the last working day of the month.</span>
+          <strong style={{ fontSize: 16, fontWeight: 600 }}>{resting ? `${resting.description} is ${statusOf(resting) === 'paused' ? 'paused' : 'ended'}` : 'No repeating income yet'}</strong>
+          <span style={{ fontSize: 13, color: '#526663', lineHeight: 1.5 }}>{resting
+            ? `${statusOf(resting) === 'paused' ? 'Resume' : 'Start'} it in Recurring to work out what each pay leaves.`
+            : "Set up your salary in Recurring: how often it comes and on which day, such as the month's last working day. Each pay here is worked out from it."}</span>
           {found.map((s) => (
-            <button key={s.key} type="button" className="sp-btn sp-btn-dark" disabled={busy} onClick={() => useFound(s)} style={{ marginTop: 4 }}>
-              <Ico d={P.repeat} size={15} stroke={2.4} />{busy ? 'Saving…' : `Use ${s.description} · ${ms(s.amount)}${s.dayRule === 'last-working-day' ? ' · last working day' : ''}`}
-            </button>
+            <div key={s.key} style={{ alignSelf: 'stretch', padding: '12px 14px', borderRadius: 18, background: '#F1F7F5', display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left' }}>
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ fontSize: 11, fontWeight: 600, color: '#4B3A9E' }}>Found in your entries</span>
+                <strong style={{ fontSize: 14, fontWeight: 600 }}>{s.description} <span className="sp-money" style={{ color: '#0B7A5C' }}>+{ms(s.amount)}</span></strong>
+                <span style={{ fontSize: 12, color: '#526663' }}>{s.f.every}{s.dayRule === 'last-working-day' ? ', on the last working day' : ''} · seen {s.count} times</span>
+              </span>
+              <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => navigate(`/recurring?suggest=${encodeURIComponent(s.key)}`)} style={{ flex: 'none', height: 40 }}>Set up</button>
+            </div>
           ))}
-          <button type="button" className={found.length ? 'sp-btn sp-btn-ghost' : 'sp-btn sp-btn-dark'} onClick={() => navigate('/recurring?add=income')} style={{ marginTop: 4 }}>
-            <Ico d={P.plus} size={15} stroke={2.4} />Add salary
+          <button type="button" className={found.length || resting ? 'sp-btn sp-btn-ghost' : 'sp-btn sp-btn-dark'} onClick={() => navigate(resting ? '/recurring' : '/recurring?add=income')} style={{ marginTop: 4 }}>
+            <Ico d={resting ? P.repeat : P.plus} size={15} stroke={2.4} />{resting ? 'Open Recurring' : 'Add income'}
           </button>
-          {error && <Note tone="error">{error}</Note>}
         </section>
         <div className="sp-spacer" />
-        {toast && <Toast key={toast.at} title={toast.title} detail={toast.detail} />}
       </>
     );
   }
@@ -228,7 +221,6 @@ export default function Payday() {
         </section>
       )}
       <div className="sp-spacer" style={{ flexBasis: 100 }} />
-      {toast && <Toast key={toast.at} title={toast.title} detail={toast.detail} />}
     </>
   );
 }

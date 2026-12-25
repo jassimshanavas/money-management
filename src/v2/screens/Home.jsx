@@ -8,6 +8,7 @@ import { Ico, Odometer, Seg, WAVE, useLocalFlag } from '../ui/kit';
 import { P } from '../ui/icons';
 import { txLook, displayCategory, walletArt } from '../lib/look';
 import { money, moneyShort, walletsWithSummary, currentCycleCarryforward, greeting, daysUntil, sameId, storedDay } from '../lib/finance';
+import { statusOf } from '../lib/plan';
 
 const MASK = '••••';
 
@@ -69,7 +70,8 @@ export default function Home() {
       list.push({ kind: 'emi', key: 'emi', days: daysUntil(emi.nextDueDate) + 0.5, amount: emi.nextDueAmount, when: format(new Date(emi.nextDueDate), 'd MMM'), sub: loan ? `${loan.transactionDescription} · month ${next ? next.month : ''} of ${loan.tenureMonths}` : `${emi.activeLoansCount} active loan${emi.activeLoansCount === 1 ? '' : 's'}` });
     }
     (recurringTransactions || []).forEach((r) => {
-      if (r && r.type === 'income') return; // income that repeats isn't a bill to pay
+      if (!r || r.type === 'income') return; // income that repeats isn't a bill to pay
+      if (statusOf(r) !== 'active') return; // paused or ended
       const due = storedDay(r.nextDue);
       const d = due ? daysUntil(due) : null;
       if (d !== null && d >= 0 && d <= 7) list.push({ kind: 'recurring', key: 'rec' + r.id, days: d + 0.7, title: r.description, amount: r.amount, when: d === 0 ? 'Today' : d === 1 ? 'Tomorrow' : format(due, 'd MMM') });

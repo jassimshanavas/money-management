@@ -15,23 +15,26 @@
 import { addDays, startOfDay, getDaysInMonth } from 'date-fns';
 import { getWalletSummary, getBillingCycleDates, cycleDateOf } from '../../utils/helpers';
 import { billingHistory, statementParts, chargeKind, sameId, storedDay } from './finance';
-import { freqOf, kindOf, perMonth, occurrencesIn, emiPostingDate } from './plan';
+import { freqOf, kindOf, perMonth, occurrencesIn, emiPostingDate, liveRepeats, endOf } from './plan';
 
 const amt = (v) => Number(v) || 0;
 
-// The income repeat taken as the pay: the biggest one by month.
+// The income repeat taken as the pay: the biggest one by month that isn't
+// paused or ended.
 export function mainPay(recurring) {
-  const list = (recurring || []).filter((r) => r && kindOf(r) === 'income' && amt(r.amount) > 0 && !freqOf(r.frequency).weeks && storedDay(r.nextDue));
+  const list = liveRepeats(recurring).filter((r) => r && kindOf(r) === 'income' && amt(r.amount) > 0 && !freqOf(r.frequency).weeks && storedDay(r.nextDue));
   return list.sort((a, b) => amt(b.amount) * perMonth(freqOf(b.frequency)) - amt(a.amount) * perMonth(freqOf(a.frequency)))[0] || null;
 }
 
 // The dates an item lands on in [start, end), not counting those before its
-// saved due date (those were marked paid or received already).
+// saved due date (those were marked paid or received already), or after its
+// last day.
 function datesOf(r, start, end, { settled = true } = {}) {
   const due = storedDay(r.nextDue);
   if (!due) return [];
   const anchor = startOfDay(due);
-  return occurrencesIn(anchor, freqOf(r.frequency), start, addDays(end, -1), r).filter((d) => d < end && (!settled || d >= anchor));
+  const stop = endOf(r);
+  return occurrencesIn(anchor, freqOf(r.frequency), start, addDays(end, -1), r).filter((d) => d < end && (!settled || d >= anchor) && (!stop || d <= stop));
 }
 
 // A statement date k months after `base`, on the card's billing day (or the
@@ -119,8 +122,10 @@ export function cardBills({ wallet, transactions = [], emiLoans = [], recurring 
 
 // Each pay from the one that still has bills to cover, with the card bills
 // it pays, other income in that time, and other repeats due then.
-export function paydays({ wallets = [], transactions = [], emiLoans = [], recurring = [], now = new Date(), count = 4, likely = true }) {
+export function paydays({ wallets = [], transactions = [], emiLoans = [], recurring: saved = [], now = new Date(), count = 4, likely = true }) {
   const today = startOfDay(now);
+  // Paused and ended repeats are left out.
+  const recurring = liveRepeats(saved);
   const pay = mainPay(recurring);
   if (!pay) return { pay: null, windows: [], cards: 0 };
   const f = freqOf(pay.frequency);
