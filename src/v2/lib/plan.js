@@ -159,6 +159,39 @@ export function entriesOf(r, transactions, others = []) {
   }
   return [...byDay.values()].sort((a, b) => a.date - b.date);
 }
+// Where a repeat really is: its saved date, moved on past each date that an
+// entry already paid. An entry pays the date it's near (from a quarter of the
+// gap before it to three quarters after, and not in the future); each entry
+// pays one date, and none from before the last Mark paid (lastPaid) counts,
+// since that was moved on already. One that comes about every so many days
+// goes on from the day it came. Read only: Mark paid is what saves a date.
+// `seen` is entriesOf(r, ...). Returns { due, paid: [{ date, by }] }.
+export function settleDue(r, seen, now = new Date()) {
+  const stored = storedDay(r && r.nextDue);
+  if (!stored || (r && r.paused)) return { due: stored ? startOfDay(stored) : null, paid: [] };
+  const f = freqFor(r);
+  const span = f.days || (f.weeks ? f.weeks * 7 : f.months * 30.44);
+  const today = startOfDay(now);
+  const marked = typeof r.lastPaid === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.lastPaid) ? parseISO(r.lastPaid) : null;
+  const pool = (seen || []).filter((x) => x && x.date <= today && (!marked || x.date > marked));
+  const stop = endOf(r);
+  const used = new Set();
+  const paid = [];
+  let d = startOfDay(stored);
+  for (let k = 0; k < 60 && pool.length && (!stop || d <= stop); k++) {
+    const lo = addDays(d, -Math.round(span * 0.25));
+    const hi = addDays(d, Math.round(span * 0.75));
+    const hit = pool.find((x) => !used.has(x) && x.date >= lo && x.date <= hi);
+    if (!hit) break;
+    used.add(hit);
+    paid.push({ date: d, by: hit });
+    d = f.average ? addDays(hit.date, f.days) : stepOn(d, r, 1);
+  }
+  return { due: d, paid };
+}
+// The date a repeat is next due once its recorded entries are counted.
+export const dueOf = (r, transactions, others = [], now = new Date()) => settleDue(r, entriesOf(r, transactions, others), now).due;
+
 // The gaps in days between dates (oldest first), and their average over the
 // last eight. A gap far longer than usual (a time not recorded) is left out
 // of the average.

@@ -60,6 +60,7 @@ function seed() {
   transactions.push(
     t(14, 'Entertainment', 119, 'w-everyday', 'Spotify'), t(44, 'Entertainment', 119, 'w-everyday', 'Spotify'), t(74, 'Entertainment', 119, 'w-everyday', 'Spotify'),
     t(38, 'Entertainment', 649, 'w-everyday', 'Netflix'),
+    t(5, 'Bills', 599, 'w-everyday', 'Broadband'),
     // A power bill saved under another name: it still counts for the repeat.
     t(41, 'Bills', 2150, 'w-everyday', 'KSEB electricity'),
     // A 28-day recharge, and gas refills whose gap moves.
@@ -101,6 +102,8 @@ function seed() {
     { id: 'rec-netflix', description: 'Netflix', category: 'Entertainment', amount: 649, frequency: 'monthly', nextDue: dayIn(3), reminder: true, walletId: 'w-platinum' },
     { id: 'rec-gym', description: 'Gym membership', category: 'Healthcare', amount: 1500, frequency: 'monthly', nextDue: dayIn(2), reminder: true },
     { id: 'rec-internet', description: 'Internet', category: 'Bills', amount: 999, frequency: 'monthly', nextDue: dayIn(-2), reminder: false },
+    // Paid (an entry on its date) but never marked paid: shown as paid, next month.
+    { id: 'rec-broadband', description: 'Broadband', category: 'Bills', amount: 599, frequency: 'monthly', nextDue: dayIn(-5), reminder: true },
     { id: 'rec-power', description: 'Electricity bill', category: 'Bills', amount: 2140, frequency: 'monthly', nextDue: ahead(21) + 'T00:00:00.000Z', reminder: true },
     { id: 'rec-water', description: 'Water bill', category: 'Bills', amount: 780, frequency: 'bimonthly', nextDue: dayIn(24), reminder: true, type: 'expense' },
     { id: 'rec-insure', description: 'Health insurance', category: 'Healthcare', amount: 14400, frequency: 'yearly', nextDue: new Date(Date.now() + 100 * 86400000).toISOString(), reminder: false },

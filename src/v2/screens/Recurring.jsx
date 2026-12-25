@@ -7,7 +7,7 @@ import { catLook } from '../lib/look';
 import { money, moneyShort, daysUntil, storedDay, toDate, sameId } from '../lib/finance';
 import {
   FREQS, PAY_RULES, freqOf, freqFor, daysFreq, daysOf, nearestFreqId, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule,
-  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats,
+  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats, settleDue,
 } from '../lib/plan';
 import { RepeatChart, SERIES, NEUTRAL } from '../ui/charts';
 import { useNotRepeats } from '../lib/notRepeats';
@@ -25,7 +25,9 @@ import { useNotRepeats } from '../lib/notRepeats';
 // Paused and ended repeats are left out of reminders, the forecast and pay
 // plans. Income items carry type: 'income', and a monthly item can land on
 // the month's last working day, or the working day before its date (dayRule,
-// payDay). An item can also come every so many days (everyDays), or about
+// payDay). Mark paid saves the next date and the day it was marked
+// (lastPaid); an entry recorded for a date also counts as paying it, without
+// saving anything. An item can also come every so many days (everyDays), or about
 // every so many days learnt from its entries (gapRule: 'average'), with the
 // nearest standard frequency kept in frequency. Each saved item can show its
 // entries on a chart by date. The classic screen ignores all of these fields.
@@ -64,13 +66,21 @@ export default function Recurring() {
   const catsFor = (type) => { const list = type === 'income' ? incomeCats : expenseCats; return list.length ? list : categories.filter((c) => c && c.name); };
 
   // Saved items, read whether nextDue was stored as a day or a timestamp.
-  const tracked = useMemo(() => (recurringTransactions || []).filter(Boolean).map((r) => ({ ...r, due: storedDay(r.nextDue), status: statusOf(r) })), [recurringTransactions]);
+  const saved = useMemo(() => (recurringTransactions || []).filter(Boolean), [recurringTransactions]);
   // The entries recorded for each saved item, oldest first.
   const history = useMemo(() => {
     const out = {};
-    tracked.forEach((r) => { try { out[r.id] = entriesOf(r, transactions, tracked); } catch (err) { console.error('Spentro: repeat history failed', err); out[r.id] = []; } });
+    saved.forEach((r) => { try { out[r.id] = entriesOf(r, transactions, saved); } catch (err) { console.error('Spentro: repeat history failed', err); out[r.id] = []; } });
     return out;
-  }, [tracked, transactions]);
+  }, [saved, transactions]);
+  // Each one's next date, moved on past the dates an entry already paid
+  // (recorded without Mark paid), so a paid bill isn't shown as overdue.
+  const tracked = useMemo(() => saved.map((r) => {
+    let s = { due: storedDay(r.nextDue), paid: [] };
+    try { s = settleDue(r, history[r.id] || [], new Date()); } catch (err) { console.error('Spentro: settling a repeat failed', err); }
+    const due = s.due ? startOfDay(s.due) : null;
+    return { ...r, due, paid: s.paid, status: statusOf(due && s.paid.length ? { ...r, nextDue: dayKey(due) } : r) };
+  }), [saved, history]);
   const [histFor, setHistFor] = useState(null);
   const byDue = (a, b) => (a.due ? a.due.getTime() : Infinity) - (b.due ? b.due.getTime() : Infinity);
   const active = tracked.filter((r) => r.status === 'active').sort(byDue);
@@ -290,10 +300,10 @@ export default function Recurring() {
     const last = statusOf({ ...r, nextDue: value }) === 'ended';
     setBusy(r.id); setError('');
     try {
-      await updateRecurringTransaction(r.id, { nextDue: value, ...(learnt ? { everyDays: learnt } : {}) });
+      await updateRecurringTransaction(r.id, { nextDue: value, lastPaid: dayKey(today), ...(learnt ? { everyDays: learnt } : {}) });
       say(last ? `That was the last ${r.description}` : `${r.description} marked ${income ? 'received' : 'paid'}`, last ? 'It has ended. You can start it again any time.' : `Next ${word(r)} ${format(next, 'd MMM yyyy')}${f.average ? ` · ${gap} days from ${from.getTime() === today.getTime() ? 'today' : format(from, 'd MMM')}` : ''}`, async () => {
         setToast(null);
-        try { await updateRecurringTransaction(r.id, { nextDue: previous, ...(learnt ? { everyDays: r.everyDays ?? null } : {}) }); say('Undone', `${r.description} is ${word(r)} ${format(r.due, 'd MMM')} again`); } catch (err) { console.error('Spentro: undo failed', err); setError("Couldn't undo. Check your connection and try again."); }
+        try { await updateRecurringTransaction(r.id, { nextDue: previous, lastPaid: r.lastPaid ?? null, ...(learnt ? { everyDays: r.everyDays ?? null } : {}) }); say('Undone', `${r.description} is ${word(r)} ${format(r.due, 'd MMM')} again`); } catch (err) { console.error('Spentro: undo failed', err); setError("Couldn't undo. Check your connection and try again."); }
       });
     } catch (err) {
       console.error('Spentro: mark paid failed', err);
@@ -467,6 +477,7 @@ export default function Recurring() {
               {live && left !== null && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#EEEAFB', color: '#4B3A9E' }}>{left <= 1 ? 'Last one' : `${left} more`} · ends {format(last, 'd MMM yyyy')}</span>}
               {r.status === 'paused' && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#E4ECEA', color: '#37524E' }}><Ico d={PAUSE} size={11} stroke={2.8} />Paused{isDayString(r.pausedOn) ? ` since ${format(parseISO(r.pausedOn), 'd MMM')}` : ''}</span>}
               {r.status === 'ended' && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#E4ECEA', color: '#37524E' }}><Ico d={STOP} size={10} stroke={2.8} />{isDayString(r.stoppedOn) ? `Ended ${format(parseISO(r.stoppedOn), 'd MMM yyyy')}` : last ? `Finished ${format(last, 'd MMM yyyy')}` : 'Ended'}</span>}
+              {live && r.paid && r.paid.length > 0 && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#DDF3EC', color: '#075E46' }}><Ico d={P.check} size={11} stroke={2.8} />{income ? 'Received' : 'Paid'} {format(r.paid[r.paid.length - 1].by.date, 'd MMM')} · from your entries</span>}
               {live && r.reminder && <span className="sp-badge" style={{ height: 28, boxSizing: 'border-box', background: '#E2F5F0', color: '#0B5A4F' }}><Ico d={BELL} size={11} stroke={2.6} />Reminder</span>}
             </div>
             {live && freqOpen === r.id && (
