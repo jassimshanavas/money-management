@@ -102,7 +102,18 @@ export default function Loans() {
   const sourceOf = (loan) => transactions.find((t) => String(t.id) === String(loan.transactionId));
   const isPosted = (loan, charge) => charge.posted || transactions.some((t) => t.emiLoanId === loan.id && t.tag === 'emi-processing-fee' && t.emiChargeType === charge.key);
   const chargeKey = (loan, charge) => `${loan.id}:${charge.key}`;
-  const chargeDate = (loan, charge) => chargeDates[chargeKey(loan, charge)] || dateInput(charge.scheduledDate);
+  // The bank charges the processing fee and its IGST the day after it books
+  // the EMI (HDFC: booked 17 Dec, fee 18 Dec), so that's the default date for
+  // one not yet on the card, never later than today. It stays editable.
+  const feeDay = (loan, charge) => {
+    const booked = dateInput(loan.loanBookingDate);
+    if (charge.posted || !booked) return dateInput(charge.scheduledDate);
+    const [y, mo, d] = booked.split('-').map(Number);
+    const next = new Date(y, mo - 1, d + 1);
+    const today = new Date();
+    return format(next > today ? today : next, 'yyyy-MM-dd');
+  };
+  const chargeDate = (loan, charge) => chargeDates[chargeKey(loan, charge)] || feeDay(loan, charge);
 
   const markPaid = async (loan, charge) => {
     if (isPosted(loan, charge)) return;
