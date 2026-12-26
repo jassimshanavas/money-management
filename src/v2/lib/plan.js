@@ -333,6 +333,73 @@ export function occurrencesIn(anchor, f, start, end, r) {
   return out;
 }
 
+// Month by month, what the saved repeats took and what they still will: the
+// entries recorded for each in that month (paid), and its dates from the next
+// one due (to come). A date already gone by and not paid shows in the current
+// month, as late. Past months count only what was paid, and a repeat with
+// nothing in a month is left out of it, so a refill every 6 or 7 weeks is
+// in the months it lands in, at its full price.
+// `repeats` carry their settled `due` and `status`; `history` maps id → the
+// days entriesOf found.
+export function repeatMonths({ repeats = [], history = {}, kind = 'expense', now = new Date(), back = 11, ahead = 6 } = {}) {
+  const today = startOfDay(now);
+  const here = new Date(today.getFullYear(), today.getMonth(), 1);
+  const keyOf = (d) => format(d, 'yyyy-MM');
+  const last = endOfMonth(addMonths(here, ahead));
+  const months = new Map();
+  const slot = (key, r) => {
+    if (!months.has(key)) months.set(key, new Map());
+    const m = months.get(key);
+    if (!m.has(r.id)) m.set(r.id, { r, id: r.id, name: r.description || r.category || 'Repeat', paid: 0, due: 0, late: false, payments: [], dates: [] });
+    return m.get(r.id);
+  };
+  let first = here;
+  (repeats || []).forEach((r) => {
+    if (!r || kindOf(r) !== kind) return;
+    (history[r.id] || []).forEach((x) => {
+      const d = x && x.date ? startOfDay(x.date) : null;
+      const amount = Number(x && x.amount) || 0;
+      if (!d || amount <= 0 || d > last) return;
+      if (d < first) first = new Date(d.getFullYear(), d.getMonth(), 1);
+      const it = slot(keyOf(d), r);
+      it.paid += amount;
+      it.payments.push({ date: d, amount });
+    });
+    const amount = Number(r.amount) || 0;
+    if (r.status !== 'active' || !r.due || amount <= 0) return;
+    const stop = endOf(r);
+    const start = startOfDay(r.due);
+    for (let k = 0; k < 400; k++) {
+      const d = k ? stepOn(start, r, k) : start;
+      if (d > last || (stop && d > stop)) break;
+      if (d < today) {
+        // Only the one due first counts as late, as in the list below.
+        if (k) continue;
+        const it = slot(keyOf(today), r);
+        it.due += amount; it.late = true; it.dates.push(d);
+        continue;
+      }
+      const it = slot(keyOf(d), r);
+      it.due += amount;
+      it.dates.push(d);
+    }
+  });
+  const from = addMonths(here, -back) > first ? addMonths(here, -back) : first;
+  const out = [];
+  for (let d = from; d <= last; d = addMonths(d, 1)) {
+    const key = keyOf(d);
+    const items = [...(months.get(key) || new Map()).values()]
+      .map((it) => ({ ...it, total: it.paid + it.due }))
+      .filter((it) => it.total > 0)
+      .sort((a, b) => b.total - a.total);
+    const paid = items.reduce((a, it) => a + it.paid, 0);
+    const due = items.reduce((a, it) => a + it.due, 0);
+    const current = key === keyOf(here);
+    out.push({ key, start: d, label: format(d, 'MMM'), long: format(d, 'MMMM yyyy'), current, past: d < here, future: d > here, items, paid, due, total: paid + due });
+  }
+  return out;
+}
+
 // The date an item lands on by its rule near `base`: the closest one that
 // isn't before `from`. So a salary saved as due 1 Jan becomes 31 Dec, the
 // last working day just before it, while that is still to come.

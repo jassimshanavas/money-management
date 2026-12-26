@@ -7,7 +7,7 @@ import { catLook } from '../lib/look';
 import { money, moneyShort, daysUntil, storedDay, toDate, sameId } from '../lib/finance';
 import {
   FREQS, PAY_RULES, freqOf, freqFor, daysFreq, daysOf, nearestFreqId, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule,
-  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats, settleDue, priceSteps,
+  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats, settleDue, priceSteps, repeatMonths,
 } from '../lib/plan';
 import { tagKeysOf } from '../lib/tags';
 import { useTags } from '../lib/useTags';
@@ -110,6 +110,21 @@ export default function Recurring() {
 
   const perMonth = active.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqFor(r)), 0);
   const perMonthIn = active.filter((r) => kindOf(r) === 'income').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqFor(r)), 0);
+  // Month by month: what was paid in each and what is still to come in it,
+  // so a refill every few weeks shows at its price in the months it lands.
+  const kindShown = perMonth > 0 || !(perMonthIn > 0) ? 'expense' : 'income';
+  const months = useMemo(() => {
+    try { return repeatMonths({ repeats: tracked, history, kind: kindShown, now: new Date() }); } catch (err) { console.error('Spentro: month totals failed', err); return []; }
+  }, [tracked, history, kindShown]);
+  const [monthKey, setMonthKey] = useState(() => format(new Date(), 'yyyy-MM'));
+  const month = months.find((x) => x.key === monthKey) || months.find((x) => x.current) || null;
+  const stripRef = useRef(null);
+  useEffect(() => {
+    // Start with this month in view, the months before it to its left.
+    const strip = stripRef.current;
+    const el = strip && strip.querySelector('[data-current="true"]');
+    if (el) strip.scrollLeft = Math.max(0, el.offsetLeft - strip.clientWidth + el.offsetWidth * 3.5);
+  }, [months.length]);
   const week = [...Array(7)].map((_, i) => addDays(today, i));
   const soon = active.filter((r) => r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 6);
   const soonTotal = soon.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0), 0);
@@ -570,10 +585,34 @@ export default function Recurring() {
     );
   };
 
-  // Where the month's repeating spend goes: the biggest four, then the rest.
-  const spend = active.filter((r) => kindOf(r) === 'expense').map((r) => ({ r, v: (Number(r.amount) || 0) * perMonthOf(freqFor(r)) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
-  const split = (spend.length > 5 ? [...spend.slice(0, 4), { other: spend.length - 4, v: spend.slice(4).reduce((s, x) => s + x.v, 0) }] : spend).map((x, i) => ({ ...x, color: x.other ? NEUTRAL : SERIES[i] }));
-  const splitTotal = split.reduce((s, x) => s + x.v, 0);
+  // Each repeat keeps one colour in every month: the five biggest over all
+  // the months get the series colours, the rest grey.
+  const colorOf = (() => {
+    const sum = new Map();
+    months.forEach((mo) => mo.items.forEach((it) => sum.set(it.id, (sum.get(it.id) || 0) + it.total)));
+    const order = [...sum.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+    return (id) => { const i = order.indexOf(id); return i >= 0 && i < SERIES.length ? SERIES[i] : NEUTRAL; };
+  })();
+  const monthMax = months.reduce((a, mo) => Math.max(a, mo.total), 0);
+  const hatch = (c, a = 0.18) => `repeating-linear-gradient(135deg, ${c} 0 1.6px, ${c}${Math.round(a * 255).toString(16).padStart(2, '0')} 1.6px 5px)`;
+  const monthName = month ? (month.current ? 'this month' : format(month.start, month.start.getFullYear() === today.getFullYear() ? 'MMMM' : 'MMMM yyyy')) : '';
+  const monthSub = (() => {
+    if (!month) return '';
+    const n = month.items.reduce((a, it) => a + it.payments.length + it.dates.length, 0);
+    const times = `${n} payment${n === 1 ? '' : 's'}`;
+    if (!month.total) return month.past ? 'Nothing paid' : 'Nothing due';
+    if (month.past) return `Paid · ${times}`;
+    if (month.future) return `Expected · ${times}`;
+    if (month.paid && month.due) return `${ms(month.paid)} paid · ${ms(month.due)} to come`;
+    return month.due ? `${ms(month.due)} to come · ${times}` : `All paid · ${times}`;
+  })();
+  const statusOfItem = (it) => {
+    const d = (x) => format(x, 'd MMM');
+    const paidText = it.payments.length === 1 ? `Paid ${d(it.payments[0].date)}` : it.payments.length ? `Paid ${it.payments.length}× · last ${d(it.payments[it.payments.length - 1].date)}` : '';
+    const dueText = it.late ? `Late · was due ${d(it.dates[0])}` : it.dates.length === 1 ? `Due ${d(it.dates[0])}` : it.dates.length ? `${it.dates.length} dates from ${d(it.dates[0])}` : '';
+    if (paidText && dueText) return `${paidText} · ${it.late ? dueText : dueText.replace(/^Due/, 'next')}`;
+    return paidText || dueText;
+  };
   const late = active.filter((r) => r.due && daysUntil(r.due) < 0);
   const lateTotal = late.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0), 0);
   const week7 = active.filter((r) => r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 7);
@@ -607,35 +646,86 @@ export default function Recurring() {
 
       {active.length > 0 && (
         <section className="sp-hero sp-rise sp-d1" aria-label="Recurring summary">
-          <div style={{ padding: '0 12px 16px' }}>
-            <div style={{ fontSize: 12, color: '#C6EEE4' }}>{perMonth > 0 ? 'Repeating spend a month' : 'Repeating income a month'}</div>
-            <div style={{ fontFamily: 'var(--sp-display)', fontSize: 46, lineHeight: 1.08, fontWeight: 600, letterSpacing: '-0.04em' }}>{ms(perMonth > 0 ? perMonth : perMonthIn)}</div>
-            <div style={{ fontSize: 12, color: '#C6EEE4' }}>{ms((perMonth > 0 ? perMonth : perMonthIn) * 12)} a year{perMonth > 0 && perMonthIn > 0 ? ` · ${ms(perMonthIn)} income a month` : ''}</div>
+          <div style={{ padding: '0 12px 4px' }}>
+            <div style={{ fontSize: 12, color: '#C6EEE4' }}>{kindShown === 'income' ? 'Repeating income' : 'Repeating spend'} · {monthName}</div>
+            <div key={month ? month.key : 'none'} className="sp-pop" style={{ fontFamily: 'var(--sp-display)', fontSize: 46, lineHeight: 1.08, fontWeight: 600, letterSpacing: '-0.04em' }}>{ms(month ? month.total : 0)}</div>
+            <div style={{ fontSize: 12, color: '#C6EEE4' }}>{monthSub}</div>
           </div>
-          <div className="sp-tiles" style={{ marginTop: 0 }}>
-            {split.length > 1 && (
+          {months.length > 0 && (
+            <div ref={stripRef} role="group" aria-label="Choose a month" style={{ display: 'flex', gap: 2, overflowX: 'auto', scrollbarWidth: 'none', padding: '10px 4px 2px', margin: '0 4px' }}>
+              {months.map((mo) => {
+                const on = month && mo.key === month.key;
+                const h = monthMax > 0 && mo.total > 0 ? Math.max(5, Math.round((mo.total / monthMax) * 72)) : 0;
+                const paidH = mo.total > 0 ? Math.round((h * mo.paid) / mo.total) : 0;
+                const dueH = h - paidH - (paidH && h - paidH > 0 ? 2 : 0);
+                const tone = on ? '#8CF3DA' : 'rgba(140, 243, 218, 0.5)';
+                const year = mo.start.getMonth() === 0 || mo.key === months[0].key;
+                return (
+                  <button key={mo.key} type="button" data-current={mo.current ? 'true' : undefined} aria-pressed={!!on} onClick={() => setMonthKey(mo.key)}
+                    aria-label={`${mo.long}: ${money(mo.total, currency)}${mo.current ? ', this month' : ''}${mo.due > 0 ? `, ${money(mo.due, currency)} to come` : ''}`}
+                    style={{ flex: 'none', width: 42, padding: '6px 0 5px', borderRadius: 14, background: on ? 'rgba(255, 255, 255, 0.16)' : 'transparent', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, transition: 'background .2s' }}>
+                    <span aria-hidden="true" className="sp-grow" style={{ height: 72, width: 18, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: paidH && dueH > 0 ? 2 : 0 }}>
+                      {dueH > 0 && <span style={{ height: dueH, borderRadius: paidH ? '4px 4px 1px 1px' : '4px 4px 0 0', background: hatch('#8CF3DA', on ? 0.22 : 0.1), boxShadow: `inset 0 0 0 1px ${tone}` }} />}
+                      {paidH > 0 && <span style={{ height: paidH, borderRadius: dueH > 0 ? '1px 1px 0 0' : '4px 4px 0 0', background: tone }} />}
+                      {!h && <span style={{ height: 2, borderRadius: 2, background: 'rgba(198, 238, 228, 0.35)' }} />}
+                    </span>
+                    <span style={{ fontSize: 11, lineHeight: 1, fontWeight: on ? 700 : 500, color: on ? '#FFFFFF' : '#C6EEE4' }}>{mo.label}</span>
+                    <span style={{ fontSize: 9.5, lineHeight: 1, height: 10, color: mo.current ? '#8CF3DA' : '#9FD9CB' }}>{mo.current ? 'now' : year ? format(mo.start, 'yyyy') : ''}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div style={{ padding: '6px 12px 0', fontSize: 11.5, color: '#9FD9CB', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: 3, background: '#8CF3DA' }} />Paid</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: 3, background: hatch('#8CF3DA', 0.22), boxShadow: 'inset 0 0 0 1px #8CF3DA' }} />To come</span>
+            <span style={{ marginLeft: 'auto' }}>Averages {ms(kindShown === 'income' ? perMonthIn : perMonth)} a month</span>
+          </div>
+          <div className="sp-tiles" style={{ marginTop: 12 }}>
+            {month && (
               <div className="sp-tile" style={{ padding: 14 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#37524E' }}>Where it goes</div>
-                <div role="img" aria-label={`Split of ${ms(perMonth)} a month: ${split.map((x) => `${x.other ? `${x.other} others` : x.r.description} ${ms(x.v)}`).join(', ')}`} className="sp-fillx" style={{ display: 'flex', gap: 2, height: 12, marginTop: 10 }}>
-                  {split.map((x, i) => <span key={i} title={`${x.other ? `${x.other} others` : x.r.description} · ${m(x.v)} a month`} style={{ flex: `${x.v / splitTotal} 1 0`, minWidth: 6, borderRadius: 4, background: x.color }} />)}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: '#37524E' }}>In {month.current ? format(month.start, 'MMMM') : month.long}</span>
+                  {month.items.length > 0 && <span style={{ fontSize: 12, color: '#526663' }}>{month.items.length} repeat{month.items.length === 1 ? '' : 's'}</span>}
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 4px', marginTop: 8, marginLeft: -6 }}>
-                  {split.map((x, i) => {
-                    const inner = (
-                      <>
-                        <span aria-hidden="true" style={{ flex: 'none', width: 9, height: 9, borderRadius: 3, background: x.color }} />
-                        <span style={{ minWidth: 0, maxWidth: 132, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#37524E' }}>{x.other ? `${x.other} others` : x.r.description}</span>
-                        <strong className="sp-money" style={{ color: '#0A1F1C' }}>{ms(x.v)}</strong>
-                      </>
-                    );
-                    const look = { minHeight: 32, padding: '0 6px', borderRadius: 10, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, background: 'transparent' };
-                    return x.other
-                      ? <span key={i} style={look}>{inner}</span>
-                      : <button key={i} type="button" onClick={() => reveal(x.r.id)} aria-label={`${x.r.description}, ${ms(x.v)} a month. Show it`} style={look}>{inner}</button>;
-                  })}
-                </div>
+                {month.items.length === 0 && <div style={{ marginTop: 8, fontSize: 13, color: '#526663' }}>{month.past ? `Nothing repeating was paid in ${format(month.start, 'MMMM')}.` : `Nothing repeating is due in ${format(month.start, 'MMMM')}.`}</div>}
+                {month.items.length > 1 && (
+                  <div key={month.key} role="img" aria-label={`Split of ${ms(month.total)} in ${month.long}: ${month.items.map((it) => `${it.name} ${ms(it.total)}`).join(', ')}`} className="sp-fillx" style={{ display: 'flex', gap: 2, height: 12, marginTop: 10 }}>
+                    {month.items.map((it) => {
+                      const c = colorOf(it.id);
+                      return (
+                        <span key={it.id} title={`${it.name} · ${m(it.total)}`} style={{ flex: `${it.total / month.total} 1 0`, minWidth: 6, display: 'flex', gap: it.paid && it.due ? 2 : 0 }}>
+                          {it.paid > 0 && <span style={{ flex: `${it.paid} 1 0`, minWidth: 3, borderRadius: 4, background: c }} />}
+                          {it.due > 0 && <span style={{ flex: `${it.due} 1 0`, minWidth: 3, borderRadius: 4, background: hatch(c, 0.16), boxShadow: `inset 0 0 0 1px ${c}` }} />}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                {month.items.length > 0 && (
+                  <div role="list" aria-label={`Repeats in ${month.long}`} style={{ display: 'flex', flexDirection: 'column', marginTop: 8, marginInline: -6 }}>
+                    {month.items.map((it) => {
+                      const c = colorOf(it.id);
+                      const status = statusOfItem(it);
+                      return (
+                        <div role="listitem" key={it.id}>
+                          <button type="button" onClick={() => reveal(it.id)} aria-label={`${it.name}, ${status}, ${money(it.total, currency)}. Show it`}
+                            style={{ width: '100%', minHeight: 44, padding: '6px', borderRadius: 12, display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', background: 'transparent' }}>
+                            <span aria-hidden="true" style={{ flex: 'none', width: 10, height: 10, borderRadius: 3, background: it.paid > 0 ? c : hatch(c, 0.16), boxShadow: it.paid > 0 ? 'none' : `inset 0 0 0 1px ${c}` }} />
+                            <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                              <span style={{ fontSize: 13, fontWeight: 600, color: '#0A1F1C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.name}</span>
+                              <span style={{ fontSize: 11.5, color: it.late ? '#B23C17' : '#526663', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{status}</span>
+                            </span>
+                            <strong className="sp-money" style={{ fontSize: 13, color: '#0A1F1C', whiteSpace: 'nowrap' }}>{ms(it.total)}</strong>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
+            {month && month.current && (
             <div className="sp-tile" style={{ padding: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
                 <span style={{ fontSize: 12, fontWeight: 600, color: '#37524E' }}>Next 7 days</span>
@@ -669,6 +759,7 @@ export default function Recurring() {
                 </button>
               )}
             </div>
+            )}
           </div>
         </section>
       )}
