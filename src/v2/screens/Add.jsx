@@ -7,6 +7,9 @@ import { P } from '../ui/icons';
 import { catLook, walletArt } from '../lib/look';
 import { money, walletsWithSummary, unpaidCycles, sameId, shortDate } from '../lib/finance';
 import { FREQS, freqOf, repeatOf, repeatFromEntry } from '../lib/plan';
+import { entryIndex, suggestNames, suggestTags, saveText } from '../lib/tags';
+import { useTags } from '../lib/useTags';
+import TagPicker from '../ui/TagPicker';
 
 // Add an expense, income, transfer or card bill payment. Every save goes
 // through the same context functions, with the same fields, as the classic
@@ -27,7 +30,6 @@ const COPY = {
 };
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'del'];
-const SYSTEM_TAG = /^(transfer|bill-payment)$|emi/i;
 
 const todayKey = () => format(new Date(), 'yyyy-MM-dd');
 const yesterdayKey = () => format(subDays(new Date(), 1), 'yyyy-MM-dd');
@@ -92,7 +94,8 @@ export default function Add() {
   if (!params.current) params.current = readParams();
   const [s, setS] = useState(() => setup(params.current.type, {}, params.current));
   const [day, setDay] = useState(todayKey);
-  const [tag, setTag] = useState('');
+  // Tags as a list, saved as the one comma-separated tag field.
+  const [tags, setTags] = useState([]);
   const [note, setNote] = useState('');
   // Marks a bill or income as repeating (a recurring item the forecast counts).
   const [repeat, setRepeat] = useState('none');
@@ -253,17 +256,27 @@ export default function Add() {
 
   const dayLabel = day === todayKey() ? 'Today' : day === yesterdayKey() ? 'Yesterday' : format(new Date(`${day}T00:00`), 'd MMM');
 
-  const tagIdeas = useMemo(() => {
-    const counts = {};
-    transactions.forEach((t) => { if (t.tag && !t.isTransfer && !SYSTEM_TAG.test(t.tag)) counts[t.tag] = (counts[t.tag] || 0) + 1; });
-    const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 6);
-    return top.length ? top : ['work', 'personal', 'vacation', 'travel'];
-  }, [transactions]);
+  // What was typed before: past descriptions that fit what is being typed
+  // (picking one fills in its category, tags and, if none is typed yet, its
+  // amount) and tags that fit the description.
+  const { book } = useTags();
+  const typedKind = type === 'expense' || type === 'income';
+  const index = useMemo(() => (typedKind ? entryIndex(transactions, book) : []), [typedKind, transactions, book]);
+  const names = useMemo(() => (sheet === 'note' && typedKind && note.trim() ? suggestNames({ text: note, type, index }) : []), [sheet, typedKind, note, type, index]);
+  const tagIdeas = useMemo(() => ((sheet === 'note' || sheet === 'tag') && typedKind ? suggestTags({ text: note, category: s.category, type, index, book, have: tags }) : []), [sheet, typedKind, note, s.category, type, index, book, tags]);
+  const pickName = (n) => {
+    setNote(n.description);
+    const cat = catsFor(type).some((c) => c.name === n.category) ? n.category : null;
+    setS((p) => ({ ...p, ...(cat ? { category: cat } : {}), ...(!(parseFloat(p.amount) > 0) && n.amount > 0 ? { amount: cents(n.amount) } : {}) }));
+    if (n.tags.length) setTags((prev) => { const out = [...prev]; n.tags.forEach((t) => { if (!out.some((x) => book.canon(x).toLowerCase() === book.canon(t).toLowerCase())) out.push(t); }); return out; });
+    if (!(parseFloat(s.amount) > 0) && n.amount > 0) bump();
+    setSheet(null);
+  };
 
   const details = [{ key: 'date', label: dayLabel, icon: P.calendar, filled: true }];
-  if (type === 'expense' || type === 'income') details.push({ key: 'tag', label: tag ? `#${tag}` : 'Tag', icon: P.tag, filled: !!tag });
-  if (type === 'transfer') details.push({ key: 'fee', label: fee ? `Fee ${symbol}${fee}` : 'Fee', icon: P.tax, filled: !!fee });
   details.push({ key: 'note', label: note || 'Note', icon: P.pencil, filled: !!note });
+  if (type === 'expense' || type === 'income') details.push({ key: 'tag', label: tags.length ? `#${tags[0]}${tags.length > 1 ? ` +${tags.length - 1}` : ''}` : 'Tag', icon: P.tag, filled: tags.length > 0 });
+  if (type === 'transfer') details.push({ key: 'fee', label: fee ? `Fee ${symbol}${fee}` : 'Fee', icon: P.tax, filled: !!fee });
   if (type === 'expense' || type === 'income') details.push({ key: 'repeat', label: repeat === 'none' ? 'Repeat' : freqOf(repeat).short, icon: P.repeat, filled: repeat !== 'none' });
 
   const [whole, part] = s.amount.split('.');
@@ -310,7 +323,7 @@ export default function Add() {
         });
         setSaved({ title: `${symbol}${shown} ${copy.verb}`, sub: `${from.name} to ${to.name} · ${dayLabel}` });
       } else {
-        await addTransaction({ type, category: s.category, tag, amount, description: note, walletId: String(from.id), date });
+        await addTransaction({ type, category: s.category, tag: saveText(tags, book), amount, description: note, walletId: String(from.id), date });
         let repeatNote = '';
         if (repeat !== 'none') {
           // Saved after the entry; an item with the same name is updated, not doubled.
@@ -338,7 +351,7 @@ export default function Add() {
 
   const again = () => {
     setSaved(null);
-    setTag('');
+    setTags([]);
     setNote('');
     setFee('');
     setRepeat('none');
@@ -486,7 +499,7 @@ export default function Add() {
           kind={sheet}
           onClose={() => setSheet(null)}
           day={day} setDay={setDay}
-          tag={tag} setTag={setTag} tagIdeas={tagIdeas}
+          tags={tags} setTags={setTags} tagIdeas={tagIdeas} book={book} names={names} onPickName={pickName} m={m} look={(name) => catLook(name, categories)}
           fee={fee} setFee={setFee} feeFrom={from ? from.name : 'the source wallet'}
           note={note} setNote={setNote}
           repeat={repeat} setRepeat={setRepeat} kindLabel={type === 'income' ? 'income' : 'spending'}
@@ -554,20 +567,37 @@ function NoWallet({ text }) {
   );
 }
 
-function DetailSheet({ kind, onClose, day, setDay, tag, setTag, tagIdeas, fee, setFee, feeFrom, note, setNote, repeat, setRepeat, kindLabel }) {
+// How much of the screen the on-screen keyboard covers (iPhone keeps fixed
+// sheets behind it), so a sheet can sit above it.
+function useKeyboardInset() {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return undefined;
+    const on = () => setInset(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    on();
+    vv.addEventListener('resize', on);
+    vv.addEventListener('scroll', on);
+    return () => { vv.removeEventListener('resize', on); vv.removeEventListener('scroll', on); };
+  }, []);
+  return inset;
+}
+
+function DetailSheet({ kind, onClose, day, setDay, tags, setTags, tagIdeas, book, names = [], onPickName, m, look, fee, setFee, feeFrom, note, setNote, repeat, setRepeat, kindLabel }) {
   const inputRef = useRef(null);
+  const inset = useKeyboardInset();
   useEffect(() => { if (kind !== 'date' && inputRef.current) inputRef.current.focus(); }, [kind]);
   const onEnter = (e) => { if (e.key === 'Enter') { e.preventDefault(); onClose(); } };
   const chip = (label, on, pick) => (
     <button key={label} type="button" onClick={pick} style={{ height: 44, padding: '0 16px', borderRadius: 999, border: `1px solid ${on ? '#0F766E' : '#DCE8E5'}`, background: on ? '#E2F5F0' : '#FFFFFF', color: '#0A1F1C', fontSize: 13, fontWeight: 600 }}>{label}</button>
   );
-  const title = { date: 'Date', tag: 'Tag', fee: 'Interest or fee', note: 'Description', repeat: 'Repeats' }[kind];
+  const title = { date: 'Date', tag: 'Tags', fee: 'Interest or fee', note: 'Description', repeat: 'Repeats' }[kind];
   const inputStyle = { height: 54, padding: '0 16px', borderRadius: 16, border: '1px solid #CFE0DC', background: '#F7FAF9', fontSize: 15, outline: 'none' };
 
   return (
     <>
       <button type="button" className="sp-fade" aria-label="Close" onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 64, background: 'rgba(4,31,27,.34)' }} />
-      <div className="sp-sheet" role="dialog" aria-label={title} style={sheetBox}>
+      <div className="sp-sheet" role="dialog" aria-label={title} style={{ ...sheetBox, ...(inset > 0 ? { bottom: inset + 8 } : {}), maxHeight: `calc(100dvh - ${inset + 24}px)`, overflowY: 'auto' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h2 style={{ margin: 0, fontFamily: 'var(--sp-display)', fontSize: 20, fontWeight: 600 }}>{title}</h2>
           <button type="button" onClick={onClose} className="sp-btn sp-btn-sm sp-btn-dark">Done</button>
@@ -583,11 +613,8 @@ function DetailSheet({ kind, onClose, day, setDay, tag, setTag, tagIdeas, fee, s
         )}
         {kind === 'tag' && (
           <>
-            <input ref={inputRef} type="text" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value.replace(/^#/, ''))} onKeyDown={onEnter} placeholder="work, personal, vacation" className="sp-input" style={inputStyle} />
-            <p style={{ margin: '-6px 0 0', fontSize: 12, color: '#526663' }}>Tags help you find and filter entries later.</p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {tagIdeas.map((t) => chip(`#${t}`, tag === t, () => setTag(tag === t ? '' : t)))}
-            </div>
+            <TagPicker tags={tags} onChange={setTags} book={book} suggested={tagIdeas} autoFocus label="Tag" onEnter={onClose} />
+            <p style={{ margin: '-4px 0 0', fontSize: 12, color: '#526663' }}>Pick tags you already use, so each one is spelt one way. Tags help you find, filter and group entries.</p>
           </>
         )}
         {kind === 'fee' && (
@@ -605,7 +632,45 @@ function DetailSheet({ kind, onClose, day, setDay, tag, setTag, tagIdeas, fee, s
           </>
         )}
         {kind === 'note' && (
-          <input ref={inputRef} type="text" aria-label="Description" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={onEnter} placeholder="What was this for?" className="sp-input" style={inputStyle} />
+          <>
+            <input ref={inputRef} type="text" aria-label="Description" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={onEnter} placeholder="What was this for? Type a few letters" className="sp-input" style={inputStyle} autoComplete="off" />
+            {names.length > 0 && (
+              <div role="list" aria-label="From your entries" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: '#37524E' }}>From your entries · tap to fill in</span>
+                {names.map((n) => {
+                  const lk = look(n.category);
+                  return (
+                    <button key={n.description} type="button" role="listitem" onClick={() => onPickName(n)} aria-label={`Use ${n.description}, ${n.category}${n.tags.length ? `, tags ${n.tags.join(', ')}` : ''}, last ${m(n.amount)}`}
+                      className="sp-pop" style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 56, padding: '8px 12px 8px 8px', borderRadius: 16, border: '1px solid #E3EEEB', background: '#FFFFFF', textAlign: 'left', color: '#0A1F1C' }}>
+                      <span className="sp-ic" style={{ width: 38, height: 38, fontSize: 17, background: lk.tint, color: lk.ink }}>{lk.emoji || <Ico d={lk.d} size={17} />}</span>
+                      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <strong style={{ fontSize: 14, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.description}</strong>
+                        <span style={{ fontSize: 11.5, color: '#526663', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.category}{n.tags.length ? ` · ${n.tags.map((t) => `#${t}`).join(' ')}` : ''}{n.count > 1 ? ` · ${n.count}×` : ''}</span>
+                      </span>
+                      <span className="sp-money" style={{ flex: 'none', fontSize: 13, fontWeight: 600, color: '#37524E' }}>{m(n.amount)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {setTags && (tags.length > 0 || tagIdeas.length > 0) && (
+              <div role="group" aria-label="Tags for this entry" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: '#37524E' }}>Tags</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {tags.map((t) => (
+                    <button key={`on-${t}`} type="button" onClick={() => setTags(tags.filter((x) => x !== t))} aria-label={`Remove #${t}`} style={{ height: 36, padding: '0 8px 0 12px', borderRadius: 999, background: '#0B3F38', color: '#FFFFFF', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}>
+                      #{t}<Ico d={P.close} size={11} stroke={2.8} />
+                    </button>
+                  ))}
+                  {tagIdeas.map((t) => (
+                    <button key={`idea-${t.name}`} type="button" onClick={() => setTags([...tags, t.name])} aria-label={`Add #${t.name}`} style={{ height: 36, padding: '0 12px', borderRadius: 999, border: '1px solid #BFE6DC', background: '#E2F5F0', color: '#0A1F1C', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 13, fontWeight: 600 }}>
+                      <Ico d={P.plus} size={12} stroke={2.6} color="#0F766E" />#{t.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </>

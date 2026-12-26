@@ -10,6 +10,8 @@ import { money, moneyShort, sameId, localDay } from '../lib/finance';
 import EditEntry from './EditEntry';
 import ConvertEmi from './ConvertEmi';
 import RangeCalendar from '../ui/RangeCalendar';
+import { tagsOf } from '../lib/tags';
+import { useTags } from '../lib/useTags';
 
 // Transaction history. Filters, sorting and same-day reordering use the shared
 // filter state and helpers of the classic TransactionHistory screen, so both
@@ -79,12 +81,19 @@ export default function History() {
   };
 
   const q = searchQuery.trim().toLowerCase().replace(/^#/, '');
+  // Each entry's tags as the tag list names them (merged spellings as one).
+  const { book } = useTags();
+  const tagMap = useMemo(() => {
+    const out = new Map();
+    transactions.forEach((t) => { if (t && t.tag) out.set(t.id, tagsOf(t, book)); });
+    return out;
+  }, [transactions, book]);
   const matching = useMemo(() => transactions.filter((t) => {
-    const text = !q || (t.description || '').toLowerCase().includes(q) || (t.category || '').toLowerCase().includes(q) || (t.tag || '').toLowerCase().includes(q);
+    const text = !q || (t.description || '').toLowerCase().includes(q) || (t.category || '').toLowerCase().includes(q) || (t.tag || '').toLowerCase().includes(q) || (tagMap.get(t.id) || []).some((g) => g.toLowerCase().includes(q));
     const cat = filterCategory === 'All' || t.category === filterCategory;
     const wal = filterWallet === 'All' || String(t.walletId) === String(filterWallet);
     return text && cat && wal;
-  }), [transactions, q, filterCategory, filterWallet]);
+  }), [transactions, q, filterCategory, filterWallet, tagMap]);
   const list = useMemo(() => sortTransactions(filterByDateRange(matching, dateRange), sortBy, sortOrder), [matching, dateRange, sortBy, sortOrder]);
   const summary = useMemo(() => calculateSummary(list), [list]);
   useEffect(() => { setLimit(PAGE); }, [q, filterCategory, filterWallet, dateRange, sortBy, sortOrder]);
@@ -344,7 +353,8 @@ export default function History() {
                       <span style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.description || t.category}</span>
                       <span style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', fontSize: 12, color: '#526663' }}>
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>{meta}</span>
-                        {t.tag && t.tag !== 'transfer' && <span style={{ padding: '2px 8px', borderRadius: 999, background: '#EEF5F3', fontSize: 11, fontWeight: 600 }}>#{t.tag}</span>}
+                        {(tagMap.get(t.id) || []).slice(0, 3).map((g) => <span key={g} style={{ padding: '2px 8px', borderRadius: 999, background: '#EEF5F3', fontSize: 11, fontWeight: 600 }}>#{g}</span>)}
+                        {(tagMap.get(t.id) || []).length > 3 && <span style={{ fontSize: 11, fontWeight: 600 }}>+{tagMap.get(t.id).length - 3}</span>}
                         {t.isEmiConverted && <span style={{ padding: '2px 8px', borderRadius: 999, background: '#EEE7FC', color: '#5B21B6', fontSize: 11, fontWeight: 700 }}>EMI</span>}
                       </span>
                     </span>

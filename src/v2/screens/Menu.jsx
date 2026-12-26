@@ -30,6 +30,7 @@ const TOOLS = [
   ['EMI loans', '/emi', P.emi, 'Schedules and charges'],
   ['Receipts', '/scanner', P.scan, 'Add from a photo'],
   ['Recurring', '/recurring', P.repeat, 'Bills, subscriptions and income'],
+  ['Tags', '/tags', P.tag, 'Merge, rename and tidy'],
   ['Shared expenses', '/shared', P.people, 'Split and settle'],
   ['Tax estimator', '/tax', P.tax, 'Yearly estimate'],
   ['Reports', '/reports', P.report, 'Monthly PDF and CSV'],

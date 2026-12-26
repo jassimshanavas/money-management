@@ -66,6 +66,18 @@ function seed() {
     // A 28-day recharge, and gas refills whose gap moves.
     t(4, 'Bills', 299, 'w-everyday', 'Mobile recharge'), t(32, 'Bills', 299, 'w-everyday', 'Mobile recharge'), t(60, 'Bills', 299, 'w-everyday', 'Mobile recharge'), t(88, 'Bills', 299, 'w-everyday', 'Mobile recharge'),
     t(6, 'Bills', 910, 'w-everyday', 'Gas refill'), t(55, 'Bills', 905, 'w-everyday', 'Gas refill'), t(97, 'Bills', 905, 'w-everyday', 'Gas refill'), t(158, 'Bills', 890, 'w-everyday', 'Gas refill'),
+    // A recharge saved under changing names, tags and a price rise (₹375 to
+    // ₹399), next to a ₹199 one for someone else: the saved repeat counts
+    // its own, and the other is found as its own repeat.
+    t(3, 'Bills', 395, 'w-everyday', 'Mine airtel recharge', { tag: 'Mine, airtel' }), t(31, 'Bills', 398, 'w-everyday', 'Airtel recharge mine', { tag: 'Recharge, mine' }),
+    t(59, 'Bills', 399, 'w-everyday', 'Airtel unlimited', { tag: 'Airtel' }), t(87, 'Bills', 399, 'w-everyday', 'airtel me unlimited', { tag: 'airtel, me' }),
+    t(115, 'Bills', 375, 'w-everyday', 'Airtel recharge me', { tag: 'AIRTEL' }), t(143, 'Bills', 375, 'w-everyday', 'Recharge airtel', { tag: 'Recharge' }),
+    t(10, 'Bills', 199, 'w-everyday', 'Airtel mum', { tag: 'Airtel, mum' }), t(40, 'Bills', 199, 'w-everyday', 'Mum airtel recharge', { tag: 'mum' }), t(70, 'Bills', 199, 'w-everyday', 'airtel mum', { tag: 'Mum' }),
+    // Tags spelt different ways, to tidy.
+    t(2, 'Food', 60, 'w-everyday', 'Tea and snacks', { tag: 'Snacks' }), t(7, 'Food', 45, 'w-everyday', 'Evening snack', { tag: 'snack' }), t(11, 'Food', 80, 'w-everyday', 'Samosa', { tag: 'snacks' }),
+    t(13, 'Food', 120, 'w-everyday', 'Breakfast', { tag: 'breakfast' }), t(19, 'Food', 90, 'w-everyday', 'Brkfst', { tag: 'beakfast' }),
+    t(23, 'Food', 1460, 'w-everyday', 'Weekly groceries', { tag: 'Groceries' }), t(27, 'Food', 980, 'w-everyday', 'Lulu groceries', { tag: 'grocery, Lulu' }), t(35, 'Food', 1120, 'w-everyday', 'Lulu', { tag: 'lulu' }),
+    t(9, 'Travel', 40, 'w-everyday', 'Parking', { tag: '40' }), t(130, 'Shopping', 640, 'w-everyday', 'Frescokart order', { tag: 'Frescokart' }), t(20, 'Bills', 300, 'w-everyday', 'Water bill', { tag: 'bills' }),
     // Two same-price orders a month apart: found, but likely chance.
     t(16, 'Food', 486, 'w-everyday', 'Swiggy Instamart'), t(46, 'Food', 486, 'w-everyday', 'Swiggy Instamart'),
   );
@@ -104,6 +116,8 @@ function seed() {
     { id: 'rec-internet', description: 'Internet', category: 'Bills', amount: 999, frequency: 'monthly', nextDue: dayIn(-2), reminder: false },
     // Paid (an entry on its date) but never marked paid: shown as paid, next month.
     { id: 'rec-broadband', description: 'Broadband', category: 'Bills', amount: 599, frequency: 'monthly', nextDue: dayIn(-5), reminder: true },
+    // Saved at its old price; its entries say ₹398 now.
+    { id: 'rec-airtel', description: 'Airtel recharge me', category: 'Bills', amount: 375, frequency: 'monthly', nextDue: dayIn(25), reminder: false },
     { id: 'rec-power', description: 'Electricity bill', category: 'Bills', amount: 2140, frequency: 'monthly', nextDue: ahead(21) + 'T00:00:00.000Z', reminder: true },
     { id: 'rec-water', description: 'Water bill', category: 'Bills', amount: 780, frequency: 'bimonthly', nextDue: dayIn(24), reminder: true, type: 'expense' },
     { id: 'rec-insure', description: 'Health insurance', category: 'Healthcare', amount: 14400, frequency: 'yearly', nextDue: new Date(Date.now() + 100 * 86400000).toISOString(), reminder: false },

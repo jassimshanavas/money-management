@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { useApp } from '../../hooks/useAppContext';
 import { FullSheet, Ico, Note, Seg, SuccessMark } from '../ui/kit';
@@ -6,6 +6,9 @@ import { catLook, walletArt, displayCategory } from '../lib/look';
 import { money, sameId, isoFromDay, localDay } from '../lib/finance';
 import { P } from '../ui/icons';
 import { FREQS, freqOf, repeatOf, repeatFromEntry } from '../lib/plan';
+import { entryIndex, suggestTags, saveText, tagsOf } from '../lib/tags';
+import { useTags } from '../lib/useTags';
+import TagPicker from '../ui/TagPicker';
 
 // Edit one entry. Saves the same fields as the classic EditTransactionModal.
 // One deliberate difference: when the day is left unchanged the original
@@ -16,7 +19,13 @@ import { FREQS, freqOf, repeatOf, repeatFromEntry } from '../lib/plan';
 const cleanAmount = (v) => v.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1').replace(/^(\d*\.\d{0,2}).*$/, '$1');
 
 export default function EditEntry({ entry, onClose }) {
-  const { categories = [], currency, wallets = [], selectedWallet, updateTransaction, recurringTransactions = [], addRecurringTransaction, updateRecurringTransaction, deleteRecurringTransaction } = useApp();
+  const { categories = [], currency, wallets = [], selectedWallet, updateTransaction, recurringTransactions = [], addRecurringTransaction, updateRecurringTransaction, deleteRecurringTransaction, transactions = [] } = useApp();
+  const { book } = useTags();
+  // Tags as chips. The tag field is only rewritten if they are changed here,
+  // so an entry keeps its tag text exactly as it was otherwise.
+  const [tags, setTagList] = useState(() => tagsOf(entry, book, { withHidden: true }));
+  const [tagsTouched, setTagsTouched] = useState(false);
+  const setTags = (list) => { setTagList(list); setTagsTouched(true); };
   const linked = repeatOf(entry, recurringTransactions);
   const canRepeat = (entry.type === 'expense' || entry.type === 'income') && !entry.isTransfer && !entry.paymentId && !/^(bill-payment|emi-)/.test(entry.tag || '');
   const [repeat, setRepeat] = useState(linked ? freqOf(linked.frequency).id : 'none');
@@ -41,6 +50,8 @@ export default function EditEntry({ entry, onClose }) {
   const num = parseFloat(f.amount) || 0;
   const wallet = wallets.find((w) => sameId(w.id, f.walletId));
   const typed = f.type === 'expense' || f.type === 'income';
+  const index = useMemo(() => entryIndex(transactions.filter((t) => t.id !== entry.id), book), [transactions, entry.id, book]);
+  const ideas = useMemo(() => (typed ? suggestTags({ text: f.description, category: f.category, type: f.type, index, book, have: tags }) : []), [typed, f.description, f.category, f.type, index, book, tags]);
   const cats = categories.filter((c) => (c.type || 'expense') === f.type);
   // Keep a category that isn't in the list (Transfer, Bill Payment, a deleted one) visible and selected.
   const chips = cats.some((c) => c.name === f.category) || !f.category ? cats : [{ name: f.category }, ...cats];
@@ -60,7 +71,7 @@ export default function EditEntry({ entry, onClose }) {
       await updateTransaction(entry.id, {
         type: f.type,
         category: f.category,
-        tag: f.tag,
+        tag: tagsTouched ? saveText(tags, book, entry.tag) : f.tag,
         amount: parseFloat(f.amount),
         description: f.description,
         walletId: String(f.walletId || selectedWallet),
@@ -162,10 +173,15 @@ export default function EditEntry({ entry, onClose }) {
         <span className="sp-help">{day ? format(day, 'EEEE, d MMMM yyyy') : ''}</span>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
-        <label className="sp-field">Tag<input className="sp-input" type="text" placeholder="work, personal" value={f.tag} onChange={(e) => set({ tag: e.target.value.replace(/^#/, '') })} style={inputStyle} /></label>
-        <label className="sp-field">Description<input className="sp-input" type="text" placeholder="What was this for?" value={f.description} onChange={(e) => set({ description: e.target.value })} style={inputStyle} /></label>
-      </div>
+      <label className="sp-field">Description<input className="sp-input" type="text" placeholder="What was this for?" value={f.description} onChange={(e) => set({ description: e.target.value })} style={inputStyle} /></label>
+      {typed ? (
+        <div className="sp-field">
+          Tags
+          <TagPicker tags={tags} onChange={setTags} book={book} suggested={ideas} label="Tags" />
+        </div>
+      ) : (
+        <label className="sp-field">Tag<input className="sp-input" type="text" value={f.tag} onChange={(e) => set({ tag: e.target.value.replace(/^#/, '') })} style={inputStyle} /></label>
+      )}
 
       {canRepeat && (
         <div className="sp-field">

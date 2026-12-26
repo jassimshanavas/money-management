@@ -7,8 +7,10 @@ import { catLook } from '../lib/look';
 import { money, moneyShort, daysUntil, storedDay, toDate, sameId } from '../lib/finance';
 import {
   FREQS, PAY_RULES, freqOf, freqFor, daysFreq, daysOf, nearestFreqId, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule,
-  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats, settleDue,
+  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats, settleDue, priceSteps,
 } from '../lib/plan';
+import { tagKeysOf } from '../lib/tags';
+import { useTags } from '../lib/useTags';
 import { RepeatChart, SERIES, NEUTRAL } from '../ui/charts';
 import { useNotRepeats } from '../lib/notRepeats';
 
@@ -58,6 +60,7 @@ export default function Recurring() {
     addRecurringTransaction, updateRecurringTransaction, deleteRecurringTransaction, addNotification,
   } = useApp();
   const notRepeats = useNotRepeats();
+  const { book } = useTags();
   const m = (v) => money(v, currency);
   const ms = (v) => moneyShort(v, currency);
   const today = startOfDay(new Date());
@@ -70,9 +73,10 @@ export default function Recurring() {
   // The entries recorded for each saved item, oldest first.
   const history = useMemo(() => {
     const out = {};
-    saved.forEach((r) => { try { out[r.id] = entriesOf(r, transactions, saved); } catch (err) { console.error('Spentro: repeat history failed', err); out[r.id] = []; } });
+    const opts = { tagsOf: (t) => tagKeysOf(t, book) };
+    saved.forEach((r) => { try { out[r.id] = entriesOf(r, transactions, saved, opts); } catch (err) { console.error('Spentro: repeat history failed', err); out[r.id] = []; } });
     return out;
-  }, [saved, transactions]);
+  }, [saved, transactions, book]);
   // Each one's next date, moved on past the dates an entry already paid
   // (recorded without Mark paid), so a paid bill isn't shown as overdue.
   const tracked = useMemo(() => saved.map((r) => {
@@ -311,6 +315,15 @@ export default function Recurring() {
     } finally { setBusy(null); }
   };
 
+  // The amount it has been lately, after a price change.
+  const takeAmount = (r, amount) => run(r, { amount }, `${r.description} is ${m(amount)} now`, `It was ${m(r.amount)}`, { amount: r.amount ?? null });
+  // An entry that was counted for it but isn't it.
+  const notThis = (r, entries) => {
+    const ids = entries.map((t) => String(t.id)).filter(Boolean);
+    if (!ids.length) return;
+    const before = Array.isArray(r.notIds) ? r.notIds : null;
+    run(r, { notIds: [...new Set([...(before || []), ...ids])].slice(-200) }, 'Left out', `${entries[0].description || 'That entry'} no longer counts for ${r.description}`, { notIds: before });
+  };
   // Use the gap the entries show: about every so many days from now on, the
   // next one that gap after the last entry.
   const learn = (r, gap) => {
@@ -509,7 +522,7 @@ export default function Recurring() {
               </button>
             )}
             <div style={{ display: 'grid', gridTemplateColumns: `repeat(${tools.length}, minmax(0, 1fr))`, gap: 6 }}>{tools}</div>
-            {histFor === r.id && <RepeatHistory r={r} seen={seen} m={m} ms={ms} today={today} onLearn={learn} working={working} />}
+            {histFor === r.id && <RepeatHistory r={r} seen={seen} m={m} ms={ms} today={today} onLearn={learn} working={working} onAmount={takeAmount} onNotThis={notThis} />}
           </div>
         )}
         {confirm === r.id && (
@@ -950,7 +963,7 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
 
 // Every time a repeat was paid or received, on a chart by date with the gaps
 // between, the next dates it is expected on, and the list of them.
-function RepeatHistory({ r, seen, m, ms, today, onLearn, working }) {
+function RepeatHistory({ r, seen, m, ms, today, onLearn, working, onAmount, onNotThis }) {
   const [all, setAll] = useState(false);
   const income = kindOf(r) === 'income';
   const verb = income ? 'Received' : 'Paid';
@@ -973,8 +986,16 @@ function RepeatHistory({ r, seen, m, ms, today, onLearn, working }) {
   let tip = null;
   if (st && f.average && st.average !== f.days) tip = { text: `Your entries now come about every ${st.average} days; this repeat still uses ${f.days}.`, action: `Use ${st.average} days` };
   else if (st && !f.average && st.count >= 2 && Math.abs(st.average - sched) > Math.max(3, sched * 0.2)) tip = { text: `Your entries come about every ${st.average} days, not ${f.every}.`, action: 'Use the average gap' };
+  // A steady gap a little off the calendar (a 28-day plan saved as monthly)
+  // drifts a few days each time, so the date shown goes wrong.
+  else if (st && !f.days && st.count >= 3 && st.high - st.low <= 3 && Math.abs(st.average - sched) >= 2) tip = { text: `Your entries come every ${st.average} days (${st.low === st.high ? 'every time' : `${st.low} to ${st.high}`}), not ${f.every}, so the next date drifts about ${Math.round(Math.abs(sched - st.average))} days each time.`, action: `Use ${st.average} days` };
   const rows = [...seen].reverse().map((x, i, arr) => ({ ...x, gap: i < arr.length - 1 ? differenceInCalendarDays(x.date, arr[i + 1].date) : null, as: x.loose ? [...new Set(x.entries.map((t) => String(t.description || '').trim()).filter((n) => n && n.toLowerCase() !== String(r.description || '').trim().toLowerCase()))].join(', ') : '' }));
-  const looseCount = rows.filter((x) => x.as).length;
+  const looseCount = rows.filter((x) => x.loose).length;
+  // A lasting price change, and what it usually is now when that isn't what the repeat says.
+  const price = priceSteps(seen);
+  const lastStep = price.steps.length ? price.steps[price.steps.length - 1] : null;
+  const saved = Number(r.amount) || 0;
+  const offNow = price.now && saved && Math.abs(price.now - saved) > Math.max(1, saved * 0.02) && seen.length >= 2;
   const list = all ? rows : rows.slice(0, 5);
   return (
     <div className="sp-rise" aria-label={`${r.description} history`} style={{ marginTop: 2, padding: 14, borderRadius: 20, background: '#F7FAF9', border: '1px solid #E4EEEB', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1009,13 +1030,23 @@ function RepeatHistory({ r, seen, m, ms, today, onLearn, working }) {
             </div>
           )}
           {!tip && f.average && <span style={{ fontSize: 12, color: '#526663' }}>The gap is learnt from these entries each time you mark it {income ? 'received' : 'paid'}.</span>}
-          {looseCount > 0 && <span style={{ fontSize: 12, lineHeight: 1.45, color: '#526663' }}>{looseCount === 1 ? '1 entry is' : `${looseCount} entries are`} saved under another name. {looseCount === 1 ? 'It counts' : 'They count'} because the category, the amount and a word of the name match.</span>}
+          {(lastStep || offNow) && (
+            <div style={{ padding: '10px 12px', borderRadius: 14, background: '#FDF0D5', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <span style={{ flex: '1 1 180px', fontSize: 12, lineHeight: 1.45, color: '#6B4A12', fontWeight: 500 }}>
+                {lastStep ? `Price changed: ${m(lastStep.from)} → ${m(lastStep.to)} from ${format(lastStep.date, 'd MMM yyyy')}. ` : ''}
+                {offNow ? `Lately it's about ${m(price.now)}; this repeat still says ${m(saved)}.` : `This repeat already uses ${m(saved)}.`}
+              </span>
+              {offNow && <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={working} onClick={() => onAmount(r, price.now)} style={{ height: 38 }}>Use {m(price.now)}</button>}
+            </div>
+          )}
+          {looseCount > 0 && <span style={{ fontSize: 12, lineHeight: 1.45, color: '#526663' }}>{looseCount === 1 ? '1 entry is' : `${looseCount} entries are`} saved under another name, category or price. {looseCount === 1 ? 'It counts' : 'They count'} because a word of the name or a tag matches and the amount and date fit. If one isn't this, tap Not this one.</span>}
           <div role="list" aria-label={`${r.description} entries`} style={{ display: 'flex', flexDirection: 'column' }}>
             {list.map((x) => (
               <div role="listitem" key={x.date.getTime()} style={{ minHeight: 40, padding: x.as ? '6px 0' : 0, display: 'flex', alignItems: 'center', gap: 10, borderBottom: '1px solid #EAF1EF', fontSize: 12.5 }}>
                 <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
                   <span style={{ color: '#0A1F1C', fontWeight: 500 }}>{format(x.date, 'EEE d MMM yyyy')}</span>
                   {x.as && <span style={{ fontSize: 11, lineHeight: 1.35, color: '#4B3A9E', overflowWrap: 'anywhere' }}>Saved as "{x.as}"</span>}
+                  {x.loose && <button type="button" disabled={working} onClick={() => onNotThis(r, x.entries)} aria-label={`${format(x.date, 'd MMM yyyy')} is not ${r.description}`} style={{ alignSelf: 'flex-start', height: 26, padding: 0, background: 'none', fontSize: 11, fontWeight: 600, color: '#9F3412' }}>Not this one</button>}
                 </span>
                 {x.gap !== null && <span style={{ fontSize: 11, color: '#526663', whiteSpace: 'nowrap' }}>{x.gap} days after</span>}
                 <strong className="sp-money" style={{ minWidth: 76, textAlign: 'right', whiteSpace: 'nowrap', color: income ? '#0B7A5C' : '#0A1F1C' }}>{income ? '+' : ''}{m(x.amount)}</strong>

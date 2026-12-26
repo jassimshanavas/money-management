@@ -1,5 +1,6 @@
 import { addMonths, addWeeks, addDays, startOfDay, endOfMonth, differenceInCalendarMonths, differenceInCalendarDays, parseISO, format, getDaysInMonth } from 'date-fns';
 import { storedDay, toDate } from './finance';
+import { plainTags } from './tags';
 
 // A month's money plan: what's come in and gone out so far, what the things
 // the person marked as repeating will still add, and how much the budgets
@@ -113,18 +114,28 @@ export function resumeFrom(r, from) {
   return d >= start ? d : nextFrom(d, freqFor(r), start, r);
 }
 
-// The entries recorded for a repeat: the one it was set up from and others of
-// the same kind and name (month names and numbers aside). Entries on one day
-// are one occurrence. An entry saved under another name counts too when it
-// has the repeat's category, nearly its amount and a word of its name, and
-// isn't close to another of its dates or another repeat's own: "Google One"
-// for "Google One Subscription", "Jio fiber" for "Jio wifi" (marked loose).
-// Oldest first: [{ date, amount, entries, loose }].
-export function entriesOf(r, transactions, others = []) {
+// The entries recorded for a repeat, by day, oldest first:
+// [{ date, amount, entries, loose }].
+// Entries saved under its name (or the entry it was made from) always count.
+// Others count too (marked loose) when they are clearly the same thing saved
+// another way: they share a word of its name or one of the tags its own
+// entries carry, no other saved repeat fits them better, there's no entry for
+// it within a third of a gap, and
+//  - the category matches and the amount is within 4% of its amount, of what
+//    it usually is, or of the payment before or after, or
+//  - the category matches, the amount is within 30% of the payment before or
+//    after (a price change, ₹375 to ₹399) and it came when one was due, or
+//  - the amount matches closely and it came when one was due, under another
+//    category.
+// Entries the person said aren't this one (notIds) never count.
+// opts.tagsOf gives an entry's tag keys (merged spellings as one).
+export function entriesOf(r, transactions, others = [], opts = {}) {
   if (!r || (!norm(r.description) && r.sourceId == null)) return [];
   const kind = kindOf(r);
+  const skip = new Set(Array.isArray(r.notIds) ? r.notIds.map(String) : []);
+  const tagsOf = typeof opts.tagsOf === 'function' ? opts.tagsOf : plainTags;
   const own = (t) => (r.sourceId != null && String(t.id) === String(r.sourceId)) || sameName(t.description, r.description);
-  const pool = (transactions || []).filter((t) => t && !t.isEmiConverted && !NOT_A_REPEAT.test(t.tag || '') && (kind === 'income' ? isIncome(t) : isSpend(t)) && whenOf(t));
+  const pool = (transactions || []).filter((t) => t && !skip.has(String(t.id)) && !t.isEmiConverted && !NOT_A_REPEAT.test(t.tag || '') && (kind === 'income' ? isIncome(t) : isSpend(t)) && whenOf(t));
   const byDay = new Map();
   const add = (t, loose) => {
     const day = startOfDay(whenOf(t));
@@ -137,27 +148,92 @@ export function entriesOf(r, transactions, others = []) {
   };
   const named = pool.filter(own);
   named.forEach((t) => add(t, false));
-  const words = keyWords(r.description);
+  // What it is: the words of its name, words most of its own entries share,
+  // and the tags they carry (not ones that only say what kind of payment).
+  const words = new Set(keyWords(r.description));
+  if (named.length >= 2) {
+    const n = {};
+    named.forEach((t) => keyWords(t.description).forEach((w) => { n[w] = (n[w] || 0) + 1; }));
+    Object.entries(n).forEach(([w, c]) => { if (c >= named.length / 2) words.add(w); });
+  }
+  const tagCount = {};
+  named.forEach((t) => tagsOf(t).forEach((k) => { tagCount[k] = (tagCount[k] || 0) + 1; }));
+  const plain = new Set([norm(r.category), ...FILLER]);
+  const sig = new Set(Object.keys(tagCount).filter((k) => !plain.has(k) && !k.split(' ').every((w) => plain.has(w)) && tagCount[k] >= Math.max(1, named.length * 0.4)));
   const sorted = named.map((t) => Number(t.amount) || 0).sort((a, b) => a - b);
   const refs = [Number(r.amount) || 0, sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0].filter((a) => a > 0);
-  if (words.length && r.category && refs.length) {
-    const f = freqFor(r);
-    const span = f.days || (f.weeks ? f.weeks * 7 : f.months * 30.44);
-    const near = Math.max(2, Math.round(span * 0.3));
-    const rest = (others || []).filter((o) => o && o !== r && (o.id == null || o.id !== r.id) && kindOf(o) === kind);
-    const theirs = (t) => rest.some((o) => (o.sourceId != null && String(t.id) === String(o.sourceId)) || sameName(t.description, o.description));
-    const taken = [...byDay.values()].map((x) => x.date);
-    pool
-      .filter((t) => t.category === r.category && refs.some((a) => Math.abs((Number(t.amount) || 0) - a) <= Math.max(1, a * 0.04)) && !own(t) && keyWords(t.description).some((w) => words.includes(w)) && !theirs(t))
-      .sort((a, b) => whenOf(a) - whenOf(b))
-      .forEach((t) => {
-        const day = startOfDay(whenOf(t));
-        if (taken.some((x) => Math.abs(differenceInCalendarDays(x, day)) < near)) return;
-        taken.push(day);
-        add(t, true);
+  if (!(words.size || sig.size) || !refs.length || !r.category) return [...byDay.values()].sort((a, b) => a.date - b.date);
+  const f = freqFor(r);
+  const span = f.days || (f.weeks ? f.weeks * 7 : f.months * 30.44);
+  const near = Math.max(2, Math.round(span * 0.3));
+  const rest = (others || []).filter((o) => o && o !== r && (o.id == null || o.id !== r.id) && kindOf(o) === kind);
+  const theirs = (t) => rest.some((o) => (o.sourceId != null && String(t.id) === String(o.sourceId)) || sameName(t.description, o.description));
+  const restWords = rest.map((o) => new Set(keyWords(o.description))).filter((x) => x.size);
+  const fitsBetter = (tw) => restWords.some((ow) => {
+    let a = 0;
+    let b = 0;
+    tw.forEach((w) => { if (ow.has(w)) a += 1; if (words.has(w)) b += 1; });
+    return a > b;
+  });
+  const close = (x, a) => Math.abs(x - a) <= Math.max(1, a * 0.04);
+  const amountOf = (day) => (day.entries.length === 1 ? Number(day.entries[0].amount) || 0 : day.amount);
+  // The usual gap between its entries (from them when they show one).
+  const gapNow = () => {
+    const ds = [...byDay.values()].map((x) => x.date).sort((a, b) => a - b);
+    const gs = ds.slice(1).map((d, i) => differenceInCalendarDays(d, ds[i])).filter((g) => g >= span * 0.5 && g <= span * 1.6).sort((a, b) => a - b);
+    return gs.length ? gs[Math.floor((gs.length - 1) / 2)] : span;
+  };
+  pool
+    .filter((t) => (Number(t.amount) || 0) > 0 && !own(t))
+    .map((t) => {
+      const tw = keyWords(t.description);
+      const wordHit = tw.some((w) => words.has(w));
+      const tagHit = sig.size > 0 && tagsOf(t).some((k) => sig.has(k));
+      return wordHit || tagHit ? { t, tw, wordHit, when: whenOf(t) } : null;
+    })
+    .filter((x) => x && !theirs(x.t) && !fitsBetter(x.tw))
+    .sort((a, b) => a.when - b.when)
+    .forEach(({ t, wordHit, when }) => {
+      const day = startOfDay(when);
+      const days = [...byDay.values()];
+      if (days.some((x) => Math.abs(differenceInCalendarDays(x.date, day)) < near)) return;
+      const amt = Number(t.amount) || 0;
+      let prev = null;
+      let next = null;
+      days.forEach((x) => {
+        if (x.date < day && (!prev || x.date > prev.date)) prev = x;
+        if (x.date > day && (!next || x.date < next.date)) next = x;
       });
-  }
+      const g = gapNow();
+      const slack = Math.max(3, Math.round(g * 0.15));
+      const onTime = (prev && Math.abs(differenceInCalendarDays(day, prev.date) - g) <= slack) || (next && Math.abs(differenceInCalendarDays(next.date, day) - g) <= slack);
+      const sides = [prev, next].filter(Boolean).map(amountOf).filter((a) => a > 0);
+      const strict = [...refs, ...sides].some((a) => close(amt, a));
+      const moved = sides.some((a) => amt >= a * 0.7 && amt <= a * 1.3);
+      const sameCat = t.category === r.category;
+      if ((sameCat && strict) || (sameCat && moved && onTime) || (strict && onTime && wordHit)) add(t, true);
+    });
   return [...byDay.values()].sort((a, b) => a.date - b.date);
+}
+// How the amount changed over the entries: each lasting change (one that
+// isn't undone at the next entry), and what it usually is now.
+export function priceSteps(seen) {
+  const list = (seen || []).filter((x) => x && x.amount > 0);
+  if (list.length < 2) return { steps: [], now: list.length ? list[list.length - 1].amount : null };
+  const same = (a, b) => Math.abs(a - b) <= Math.max(1, b * 0.02);
+  const steps = [];
+  let level = list[0].amount;
+  for (let i = 1; i < list.length; i++) {
+    const a = list[i].amount;
+    if (same(a, level)) continue;
+    const after = list[i + 1];
+    if (after && same(after.amount, level)) continue;
+    if (after && !same(after.amount, a) && !(Math.abs(after.amount - a) <= a * 0.05)) continue;
+    steps.push({ date: list[i].date, from: level, to: a });
+    level = a;
+  }
+  const last = list.slice(-3).map((x) => x.amount).sort((a, b) => a - b);
+  return { steps, now: last[Math.floor(last.length / 2)] };
 }
 // Where a repeat really is: its saved date, moved on past each date that an
 // entry already paid. An entry pays the date it's near (from a quarter of the
@@ -442,8 +518,13 @@ const GAPS = [
   { f: 'yearly', lo: 350, hi: 380 },
 ];
 export const repeatKey = (kind, description) => `${kind === 'income' ? 'income' : 'expense'}|${looseName(description) || norm(description)}`;
+// Entries are grouped by the words that say what they are, in any order and
+// leaving out ones like "recharge" ("Vi umma", "Umma vi recharge" are one);
+// a name of only such words is grouped by itself.
+const groupName = (s) => { const w = keyWords(s).sort(); return w.length ? w.join(' ') : looseName(s) || norm(s); };
 export function suggestRepeats({ transactions = [], recurring = [], dismissed = [], now = new Date(), limit = 4 }) {
-  const known = new Set((recurring || []).filter(Boolean).map((r) => repeatKey(kindOf(r), r.description)));
+  const saved = (recurring || []).filter(Boolean);
+  const known = new Set([...saved.map((r) => repeatKey(kindOf(r), r.description)), ...saved.map((r) => `${kindOf(r)}|${groupName(r.description)}`)]);
   const hidden = new Set(dismissed || []);
   const since = addMonths(now, -14);
   // Entries a saved repeat already counts, under its name or another.
@@ -452,16 +533,21 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
   const groups = {};
   (transactions || []).forEach((t) => {
     if (!t || !(isSpend(t) || isIncome(t)) || t.isTransfer || t.isEmiConverted || NOT_A_REPEAT.test(t.tag || '') || claimed.has(t)) return;
-    const name = looseName(t.description) || norm(t.description);
+    const name = groupName(t.description);
     if (!name) return;
     const d = whenOf(t);
     if (!d || d < since || d > addDays(now, 1)) return;
-    const key = `${t.type}|${name}`;
-    (groups[key] = groups[key] || []).push({ t, d });
+    const group = `${t.type}|${name}`;
+    (groups[group] = groups[group] || []).push({ t, d });
   });
   const out = [];
-  Object.entries(groups).forEach(([key, all]) => {
-    if (known.has(key) || hidden.has(key) || all.length < 2) return;
+  Object.entries(groups).forEach(([group, all]) => {
+    if (all.length < 2 || known.has(group) || all.some((x) => known.has(repeatKey(x.t.type, x.t.description)))) return;
+    // Kept under the name it was last saved with, so "not a repeat" (and a
+    // link to it) means the same as before.
+    const latest = all.reduce((a, b) => (b.d > a.d ? b : a));
+    const key = repeatKey(latest.t.type, latest.t.description);
+    if (hidden.has(group) || all.some((x) => hidden.has(repeatKey(x.t.type, x.t.description)))) return;
     all.sort((a, b) => a.d - b.d);
     // One a day at most: two entries on one day are one occurrence.
     const list = all.filter((x, i) => i === 0 || differenceInCalendarDays(x.d, all[i - 1].d) > 0);
