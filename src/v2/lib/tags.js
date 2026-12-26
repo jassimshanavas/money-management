@@ -162,7 +162,8 @@ export function saveText(list, book, previous = '') {
   return tagsText([...keep, ...out]);
 }
 
-const lev = (a, b) => {
+// Letters apart (2 meaning two or more): a typo is one.
+export const lev = (a, b) => {
   if (Math.abs(a.length - b.length) > 1) return 2;
   const m = a.length;
   const n = b.length;

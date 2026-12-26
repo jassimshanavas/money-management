@@ -77,6 +77,9 @@ function seed() {
     t(2, 'Food', 60, 'w-everyday', 'Tea and snacks', { tag: 'Snacks' }), t(7, 'Food', 45, 'w-everyday', 'Evening snack', { tag: 'snack' }), t(11, 'Food', 80, 'w-everyday', 'Samosa', { tag: 'snacks' }),
     t(13, 'Food', 120, 'w-everyday', 'Breakfast', { tag: 'breakfast' }), t(19, 'Food', 90, 'w-everyday', 'Brkfst', { tag: 'beakfast' }),
     t(23, 'Food', 1460, 'w-everyday', 'Weekly groceries', { tag: 'Groceries' }), t(27, 'Food', 980, 'w-everyday', 'Lulu groceries', { tag: 'grocery, Lulu' }), t(35, 'Food', 1120, 'w-everyday', 'Lulu', { tag: 'lulu' }),
+    // Rent coming in on the 5th, one entry with a typo in its name.
+    t(21, 'Salary', 12000, 'w-everyday', 'Rent from tenant', { type: 'income', category: 'Freelance', tag: 'rent' }), t(51, 'Salary', 12000, 'w-everyday', 'Rent from tennant', { type: 'income', category: 'Freelance', tag: 'rent' }),
+    t(81, 'Salary', 12000, 'w-everyday', 'Rent from tenant', { type: 'income', category: 'Freelance', tag: 'rent' }), t(112, 'Salary', 12000, 'w-everyday', 'Rent from tenant', { type: 'income', category: 'Freelance', tag: 'rent' }),
     // A meter-read bill every two months, the amount moving with use.
     t(37, 'Bills', 1374, 'w-everyday', 'KSEB Bill', { tag: 'KSEB' }), t(99, 'Bills', 961, 'w-everyday', 'KSEB Bill', { tag: 'KSEB' }), t(160, 'Bills', 894, 'w-everyday', 'KSEB Bill', { tag: 'KSEB' }),
     t(221, 'Bills', 829, 'w-everyday', 'KSEB Bill', { tag: 'KSEB' }), t(282, 'Bills', 1030, 'w-everyday', 'KSEB Bill', { tag: 'KSEB' }),

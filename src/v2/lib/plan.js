@@ -1,6 +1,6 @@
 import { addMonths, addWeeks, addDays, startOfDay, endOfMonth, differenceInCalendarMonths, differenceInCalendarDays, parseISO, format, getDaysInMonth } from 'date-fns';
 import { storedDay, toDate } from './finance';
-import { plainTags } from './tags';
+import { plainTags, lev } from './tags';
 
 // A month's money plan: what's come in and gone out so far, what the things
 // the person marked as repeating will still add, and how much the budgets
@@ -600,10 +600,27 @@ export const repeatKey = (kind, description) => `${kind === 'income' ? 'income' 
 // Entries are grouped by the words that say what they are, in any order and
 // leaving out ones like "recharge" ("Vi umma", "Umma vi recharge" are one);
 // a name of only such words is grouped by itself.
-const groupName = (s) => { const w = keyWords(s).sort(); return w.length ? w.join(' ') : looseName(s) || norm(s); };
+const groupName = (s, fix) => { const w = [...new Set(keyWords(s).map((x) => (fix ? fix(x) : x)))].sort(); return w.length ? w.join(' ') : looseName(s) || norm(s); };
+// A word typed one letter off one used far more often ("salaray", "tat" for
+// salary, tata) is read as that one, so a typo doesn't split a repeat.
+function typoFixer(transactions) {
+  const freq = new Map();
+  (transactions || []).forEach((t) => { if (t && t.description) keyWords(t.description).forEach((w) => freq.set(w, (freq.get(w) || 0) + 1)); });
+  const common = [...freq.entries()].filter(([w, c]) => c >= 3 && w.length >= 3 && !/\d/.test(w)).sort((a, b) => b[1] - a[1]);
+  const memo = new Map();
+  return (w) => {
+    if (memo.has(w)) return memo.get(w);
+    const c = freq.get(w) || 0;
+    const hit = w.length >= 3 && !/\d/.test(w) ? common.find(([v, n]) => v !== w && n >= Math.max(3, c * 2) && Math.min(v.length, w.length) >= 3 && lev(v, w) === 1) : null;
+    const out = hit ? hit[0] : w;
+    memo.set(w, out);
+    return out;
+  };
+}
 export function suggestRepeats({ transactions = [], recurring = [], dismissed = [], now = new Date(), limit = 4 }) {
   const saved = (recurring || []).filter(Boolean);
-  const known = new Set([...saved.map((r) => repeatKey(kindOf(r), r.description)), ...saved.map((r) => `${kindOf(r)}|${groupName(r.description)}`)]);
+  const fix = typoFixer(transactions);
+  const known = new Set([...saved.map((r) => repeatKey(kindOf(r), r.description)), ...saved.map((r) => `${kindOf(r)}|${groupName(r.description)}`), ...saved.map((r) => `${kindOf(r)}|${groupName(r.description, fix)}`)]);
   const hidden = new Set(dismissed || []);
   const since = addMonths(now, -14);
   // Entries a saved repeat already counts, under its name or another.
@@ -612,7 +629,7 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
   const groups = {};
   (transactions || []).forEach((t) => {
     if (!t || !(isSpend(t) || isIncome(t)) || t.isTransfer || t.isEmiConverted || NOT_A_REPEAT.test(t.tag || '') || claimed.has(t)) return;
-    const name = groupName(t.description);
+    const name = groupName(t.description, fix);
     if (!name) return;
     const d = whenOf(t);
     if (!d || d < since || d > addDays(now, 1)) return;
@@ -632,7 +649,12 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
     const list = all.filter((x, i) => i === 0 || differenceInCalendarDays(x.d, all[i - 1].d) > 0);
     if (list.length < 2) return;
     const recent = list.slice(-6);
-    const gaps = recent.slice(1).map((x, i) => differenceInCalendarDays(x.d, recent[i].d));
+    const raw = recent.slice(1).map((x, i) => differenceInCalendarDays(x.d, recent[i].d));
+    // One left out (a month not entered) shows as a gap twice the usual:
+    // count it as two, once.
+    const mid0 = [...raw].sort((a, b) => a - b)[Math.floor(raw.length / 2)];
+    let split = 0;
+    const gaps = raw.length >= 3 ? raw.flatMap((g) => (split < 1 && Math.abs(g - 2 * mid0) <= Math.max(3, mid0 * 0.12) && ++split ? [g / 2, g / 2] : [g])) : raw;
     const mid = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
     const band = GAPS.find((g) => mid >= g.lo && mid <= g.hi);
     // A month apart but on a drifting date at a fixed gap (a 28-day recharge)

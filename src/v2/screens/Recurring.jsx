@@ -112,7 +112,13 @@ export default function Recurring() {
   const perMonthIn = active.filter((r) => kindOf(r) === 'income').reduce((s, r) => s + (Number(r.amount) || 0) * perMonthOf(freqFor(r)), 0);
   // Month by month: what was paid in each and what is still to come in it,
   // so a refill every few weeks shows at its price in the months it lands.
-  const kindShown = perMonth > 0 || !(perMonthIn > 0) ? 'expense' : 'income';
+  // The page shows spending or income, switched at the top; spending first
+  // unless there is only income.
+  const [kindPick, setKindPick] = useState(null);
+  const kindOfFound = (x) => (x.kind === 'income' ? 'income' : 'expense');
+  const kindShown = kindPick || (tracked.some((r) => kindOf(r) === 'expense') || found.some((x) => kindOfFound(x) === 'expense') || !(tracked.some((r) => kindOf(r) === 'income') || found.some((x) => kindOfFound(x) === 'income')) ? 'expense' : 'income');
+  const ofView = (r) => kindOf(r) === kindShown;
+  const countOf = (k) => ({ repeats: tracked.filter((r) => kindOf(r) === k && r.status !== 'ended').length, found: found.filter((x) => kindOfFound(x) === k).length });
   const months = useMemo(() => {
     try { return repeatMonths({ repeats: tracked, history, kind: kindShown, now: new Date() }); } catch (err) { console.error('Spentro: month totals failed', err); return []; }
   }, [tracked, history, kindShown]);
@@ -126,8 +132,8 @@ export default function Recurring() {
     if (el) strip.scrollLeft = Math.max(0, el.offsetLeft - strip.clientWidth + el.offsetWidth * 3.5);
   }, [months.length]);
   const week = [...Array(7)].map((_, i) => addDays(today, i));
-  const soon = active.filter((r) => r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 6);
-  const soonTotal = soon.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const soon = active.filter((r) => ofView(r) && r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 6);
+  const soonTotal = soon.reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
   // Reminders, as on the classic screen, but at most once per item per due date
   // (the classic screen added a new one on every visit), and none for paused
@@ -197,7 +203,7 @@ export default function Recurring() {
   }
   useEffect(() => {
     const a = asked.current;
-    if (a.add === 'income' || a.add === 'expense') openNew(a.add);
+    if (a.add === 'income' || a.add === 'expense') { setKindPick(a.add); openNew(a.add); }
     a.add = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -205,7 +211,7 @@ export default function Recurring() {
     const a = asked.current;
     if (!a.suggest || dataLoading) return;
     const s = found.find((x) => x.key === a.suggest);
-    if (s) openFound(s);
+    if (s) { setKindPick(kindOfFound(s)); openFound(s); }
     a.suggest = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [found, dataLoading]);
@@ -240,6 +246,7 @@ export default function Recurring() {
         await addRecurringTransaction({ ...add, ...(mode === 'suggest' && sourceId != null ? { sourceId: String(sourceId) } : {}) });
       }
       setSheet(null);
+      setKindPick(fields.type === 'income' ? 'income' : 'expense');
       const next = parseISO(fields.nextDue);
       say(mode === 'edit' ? `${fields.description} saved` : `${fields.description} set up`, `${freqFor(fields).every} · next ${format(next, 'EEE d MMM yyyy')}${fields.endsOn ? ` · ends ${format(parseISO(fields.endsOn), 'd MMM yyyy')}` : ''}`);
     } catch (err) {
@@ -598,27 +605,40 @@ export default function Recurring() {
   const monthMax = months.reduce((a, mo) => Math.max(a, mo.total), 0);
   const hatch = (c, a = 0.18) => `repeating-linear-gradient(135deg, ${c} 0 1.6px, ${c}${Math.round(a * 255).toString(16).padStart(2, '0')} 1.6px 5px)`;
   const monthName = month ? (month.current ? 'this month' : format(month.start, month.start.getFullYear() === today.getFullYear() ? 'MMMM' : 'MMMM yyyy')) : '';
+  // Spending is paid and due; income is received and expected.
+  const inView = kindShown === 'income';
+  const PAID = inView ? 'Received' : 'Paid';
+  const DUE = inView ? 'Expected' : 'Due';
   const monthSub = (() => {
     if (!month) return '';
     const n = month.items.reduce((a, it) => a + it.payments.length + it.dates.length, 0);
     const times = `${n} payment${n === 1 ? '' : 's'}`;
-    if (!month.total) return month.past ? 'Nothing paid' : 'Nothing due';
-    if (month.past) return `Paid · ${times}`;
+    if (!month.total) return month.past ? `Nothing ${PAID.toLowerCase()}` : `Nothing ${DUE.toLowerCase()}`;
+    if (month.past) return `${PAID} · ${times}`;
     if (month.future) return `Expected · ${times}`;
-    if (month.paid && month.due) return `${ms(month.paid)} paid · ${ms(month.due)} to come`;
-    return month.due ? `${ms(month.due)} to come · ${times}` : `All paid · ${times}`;
+    if (month.paid && month.due) return `${ms(month.paid)} ${PAID.toLowerCase()} · ${ms(month.due)} to come`;
+    return month.due ? `${ms(month.due)} to come · ${times}` : `All ${PAID.toLowerCase()} · ${times}`;
   })();
   const statusOfItem = (it) => {
     const d = (x) => format(x, 'd MMM');
-    const paidText = it.payments.length === 1 ? `Paid ${d(it.payments[0].date)}` : it.payments.length ? `Paid ${it.payments.length}× · last ${d(it.payments[it.payments.length - 1].date)}` : '';
-    const dueText = it.late ? `Late · was due ${d(it.dates[0])}` : it.dates.length === 1 ? `Due ${d(it.dates[0])}` : it.dates.length ? `${it.dates.length} dates from ${d(it.dates[0])}` : '';
-    if (paidText && dueText) return `${paidText} · ${it.late ? dueText : dueText.replace(/^Due/, 'next')}`;
+    const paidText = it.payments.length === 1 ? `${PAID} ${d(it.payments[0].date)}` : it.payments.length ? `${PAID} ${it.payments.length}× · last ${d(it.payments[it.payments.length - 1].date)}` : '';
+    const dueText = it.late ? `Late · was ${DUE.toLowerCase()} ${d(it.dates[0])}` : it.dates.length === 1 ? `${DUE} ${d(it.dates[0])}` : it.dates.length ? `${it.dates.length} dates from ${d(it.dates[0])}` : '';
+    if (paidText && dueText) return `${paidText} · ${it.late ? dueText : dueText.replace(new RegExp(`^${DUE}`), 'next')}`;
     return paidText || dueText;
   };
-  const late = active.filter((r) => r.due && daysUntil(r.due) < 0);
-  const lateTotal = late.filter((r) => kindOf(r) === 'expense').reduce((s, r) => s + (Number(r.amount) || 0), 0);
-  const week7 = active.filter((r) => r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 7);
-  const later = active.filter((r) => !r.due || daysUntil(r.due) > 7);
+  const shown = active.filter(ofView);
+  const pausedShown = paused.filter(ofView);
+  const endedShown = ended.filter(ofView);
+  const foundShown = found.filter((x) => kindOfFound(x) === kindShown);
+  const late = shown.filter((r) => r.due && daysUntil(r.due) < 0);
+  const lateTotal = late.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const week7 = shown.filter((r) => r.due && daysUntil(r.due) >= 0 && daysUntil(r.due) <= 7);
+  const later = shown.filter((r) => !r.due || daysUntil(r.due) > 7);
+  const income = kindShown === 'income';
+  const kinds = [['expense', 'Spending'], ['income', 'Income']].map(([id, name]) => {
+    const c = countOf(id);
+    return { id, label: `${name}${c.repeats ? ` · ${c.repeats}` : ''}${c.found ? ` · ${c.found} found` : ''}` };
+  });
   const group = (label, list, color) => list.length > 0 && (
     <div role="group" aria-label={label} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ margin: '18px 8px 2px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, color: color || '#526663' }}>
@@ -629,24 +649,42 @@ export default function Recurring() {
   );
 
   const nothing = !tracked.length && !found.length;
-  const next = active.find((r) => r.due && daysUntil(r.due) >= 0);
+  const next = shown.find((r) => r.due && daysUntil(r.due) >= 0);
   return (
     <>
       <div className="sp-topbar">
         <BackLink to="/menu" label="Back to all features" />
-        <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => openNew('expense')} style={{ height: 46 }}>
+        <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" onClick={() => openNew(kindShown)} aria-label={income ? 'Add income' : 'Add a bill'} style={{ height: 46 }}>
           <Ico d={P.plus} size={16} stroke={2.4} />Add
         </button>
       </div>
       <header className="sp-rise" style={{ padding: '10px 24px 0', fontFamily: 'var(--sp-display)', letterSpacing: '-0.025em' }}>
         <h1 style={{ margin: 0, fontSize: 34, fontWeight: 600 }}>Recurring</h1>
         <p style={{ margin: 0, fontSize: 20, color: '#6B807C' }}>
-          {tracked.length ? `${active.length} active${paused.length ? ` · ${paused.length} paused` : ''}${next ? ` · next ${format(next.due, 'd MMM')}` : ''}` : 'Bills, subscriptions and income'}
+          {tracked.length ? `${shown.length} active${pausedShown.length ? ` · ${pausedShown.length} paused` : ''}${next ? ` · next ${format(next.due, 'd MMM')}` : ''}` : 'Bills, subscriptions and income'}
         </p>
       </header>
       {error && !sheet && <Note tone="error" style={{ margin: '14px 16px 0' }}>{error}</Note>}
 
-      {active.length > 0 && (
+      {!nothing && (
+        <div className="sp-rise" style={{ padding: '16px 16px 0' }}>
+          <Seg label="Spending or income" value={kindShown} onChange={(k) => { setKindPick(k); setOpenId(null); setHistFor(null); }} options={kinds} />
+        </div>
+      )}
+
+      {!nothing && shown.length === 0 && (
+        <div className="sp-card sp-empty sp-rise sp-d1" style={{ margin: '16px 16px 0' }}>
+          <span className="sp-ic" style={{ width: 56, height: 56, background: income ? '#DDF3EC' : '#E2F5F0', color: income ? '#0B7A5C' : '#0F766E' }}><Ico d={income ? P.plus : P.repeat} size={24} /></span>
+          <strong style={{ fontSize: 16, fontWeight: 600 }}>{income ? 'No repeating income yet' : 'No repeating spending yet'}</strong>
+          <span style={{ fontSize: 13, color: '#526663', lineHeight: 1.5 }}>
+            {foundShown.length ? `${foundShown[0].description}${foundShown.length > 1 ? ` and ${foundShown.length - 1} more` : ''} ${foundShown.length > 1 ? 'were' : 'was'} found in your entries. Set ${foundShown.length > 1 ? 'them' : 'it'} up below to see ${income ? "what's coming in" : "what's due"}, month by month.`
+              : income ? 'Add your salary or other income that comes in regularly, to see it month by month.' : 'Add your bills and subscriptions to see what is due, month by month.'}
+          </span>
+          <button type="button" className="sp-btn sp-btn-dark" onClick={() => openNew(kindShown)} style={{ marginTop: 6 }}>{income ? 'Add income' : 'Add a bill'}</button>
+        </div>
+      )}
+
+      {shown.length > 0 && (
         <section className="sp-hero sp-rise sp-d1" aria-label="Recurring summary">
           <div style={{ padding: '0 12px 4px' }}>
             <div style={{ fontSize: 12, color: '#C6EEE4' }}>{kindShown === 'income' ? 'Repeating income' : 'Repeating spend'} · {monthName}</div>
@@ -679,7 +717,7 @@ export default function Recurring() {
             </div>
           )}
           <div style={{ padding: '6px 12px 0', fontSize: 11.5, color: '#9FD9CB', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: 3, background: '#8CF3DA' }} />Paid</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: 3, background: '#8CF3DA' }} />{PAID}</span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: 3, background: hatch('#8CF3DA', 0.22), boxShadow: 'inset 0 0 0 1px #8CF3DA' }} />To come</span>
             <span style={{ marginLeft: 'auto' }}>Averages {ms(kindShown === 'income' ? perMonthIn : perMonth)} a month</span>
           </div>
@@ -690,7 +728,7 @@ export default function Recurring() {
                   <span style={{ fontSize: 12, fontWeight: 600, color: '#37524E' }}>In {month.current ? format(month.start, 'MMMM') : month.long}</span>
                   {month.items.length > 0 && <span style={{ fontSize: 12, color: '#526663' }}>{month.items.length} repeat{month.items.length === 1 ? '' : 's'}</span>}
                 </div>
-                {month.items.length === 0 && <div style={{ marginTop: 8, fontSize: 13, color: '#526663' }}>{month.past ? `Nothing repeating was paid in ${format(month.start, 'MMMM')}.` : `Nothing repeating is due in ${format(month.start, 'MMMM')}.`}</div>}
+                {month.items.length === 0 && <div style={{ marginTop: 8, fontSize: 13, color: '#526663' }}>{month.past ? `Nothing repeating was ${PAID.toLowerCase()} in ${format(month.start, 'MMMM')}.` : `Nothing repeating is ${DUE.toLowerCase()} in ${format(month.start, 'MMMM')}.`}</div>}
                 {month.items.length > 1 && (
                   <div key={month.key} role="img" aria-label={`Split of ${ms(month.total)} in ${month.long}: ${month.items.map((it) => `${it.name} ${ms(it.total)}`).join(', ')}`} className="sp-fillx" style={{ display: 'flex', gap: 2, height: 12, marginTop: 10 }}>
                     {month.items.map((it) => {
@@ -731,11 +769,11 @@ export default function Recurring() {
             <div className="sp-tile" style={{ padding: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
                 <span style={{ fontSize: 12, fontWeight: 600, color: '#37524E' }}>Next 7 days</span>
-                <strong className="sp-money" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{soon.length ? `${ms(soonTotal)} due` : 'Nothing due'}</strong>
+                <strong className="sp-money" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{soon.length ? `${ms(soonTotal)} ${DUE.toLowerCase()}` : `Nothing ${DUE.toLowerCase()}`}</strong>
               </div>
               <div role="list" aria-label="Next 7 days" style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 4, marginTop: 10 }}>
                 {week.map((day, i) => {
-                  const hits = active.filter((r) => r.due && isSameDay(r.due, day));
+                  const hits = shown.filter((r) => r.due && isSameDay(r.due, day));
                   const on = hits.length > 0;
                   const label = `${format(day, 'EEEE d MMMM')}${on ? `: ${hits.map((r) => r.description).join(', ')}` : ''}`;
                   const look = { width: '100%', padding: '7px 0 5px', borderRadius: 14, background: on ? '#0B3F38' : '#F1F7F5', color: on ? '#FFFFFF' : '#0A1F1C', boxShadow: i === 0 && !on ? 'inset 0 0 0 1.5px #0B3F38' : 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 };
@@ -778,7 +816,7 @@ export default function Recurring() {
         </div>
       )}
 
-      {active.length > 0 && (
+      {shown.length > 0 && (
         <section aria-label="Repeating" className="sp-rise sp-d2" style={{ display: 'flex', flexDirection: 'column', padding: '4px 16px 0' }}>
           {group('Overdue', late, '#B23C17')}
           {group('This week', week7)}
@@ -786,34 +824,34 @@ export default function Recurring() {
         </section>
       )}
 
-      {found.length > 0 && (
+      {foundShown.length > 0 && (
         <section aria-label="Found in your entries" className="sp-rise sp-d2" style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: tracked.length ? 26 : 18 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '0 24px' }}>
             <span className="sp-ic" style={{ width: 32, height: 32, background: '#EEEAFB', color: FOUND }}><Ico d={P.sparkle} size={15} /></span>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <h2 className="sp-h2" style={{ margin: 0, fontSize: 16 }}>Found in your entries · {found.length}</h2>
+              <h2 className="sp-h2" style={{ margin: 0, fontSize: 16 }}>Found in your entries · {foundShown.length}</h2>
               <p style={{ margin: '1px 0 0', fontSize: 12, color: '#526663' }}>Not counted until you set them up.</p>
             </div>
-            {found.length > 1 && <span aria-hidden="true" style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 11.5, fontWeight: 600, color: '#6B807C' }}>Swipe<Ico d={P.chevron} size={11} stroke={2.6} /></span>}
+            {foundShown.length > 1 && <span aria-hidden="true" style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 11.5, fontWeight: 600, color: '#6B807C' }}>Swipe<Ico d={P.chevron} size={11} stroke={2.6} /></span>}
           </div>
           <div className="sp-hscroll" role="list" aria-label="Found repeats" style={{ gap: 10, padding: '0 16px 4px', alignItems: 'flex-start' }}>
-            {found.map(foundCard)}
+            {foundShown.map(foundCard)}
           </div>
         </section>
       )}
 
-      {paused.length > 0 && (
+      {pausedShown.length > 0 && (
         <section aria-label="Paused" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '0 16px' }}>
-          <div style={{ margin: '24px 8px 2px', fontSize: 13, fontWeight: 600, color: '#526663' }}>Paused · {paused.length}</div>
-          {paused.map(row)}
+          <div style={{ margin: '24px 8px 2px', fontSize: 13, fontWeight: 600, color: '#526663' }}>Paused · {pausedShown.length}</div>
+          {pausedShown.map(row)}
         </section>
       )}
-      {ended.length > 0 && (
+      {endedShown.length > 0 && (
         <section aria-label="Ended" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '0 16px' }}>
           <button type="button" aria-expanded={showEnded} onClick={() => setShowEnded(!showEnded)} style={{ margin: '24px 8px 2px', alignSelf: 'flex-start', minHeight: 32, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#526663', background: 'transparent' }}>
-            Ended · {ended.length}<Ico d={P.down} size={11} stroke={2.6} style={{ transform: showEnded ? 'rotate(180deg)' : 'none', transition: 'transform .3s var(--sp-out)' }} />
+            Ended · {endedShown.length}<Ico d={P.down} size={11} stroke={2.6} style={{ transform: showEnded ? 'rotate(180deg)' : 'none', transition: 'transform .3s var(--sp-out)' }} />
           </button>
-          {(showEnded ? ended : ended.filter((r) => r.id === openId)).map(row)}
+          {(showEnded ? endedShown : endedShown.filter((r) => r.id === openId)).map(row)}
         </section>
       )}
 
