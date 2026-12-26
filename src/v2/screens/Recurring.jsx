@@ -7,7 +7,7 @@ import { catLook } from '../lib/look';
 import { money, moneyShort, daysUntil, storedDay, toDate, sameId } from '../lib/finance';
 import {
   FREQS, PAY_RULES, freqOf, freqFor, daysFreq, daysOf, nearestFreqId, perMonth as perMonthOf, stepOn, kindOf, ruleOf, ruleLabel, nearestOnRule,
-  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats, settleDue, priceSteps, repeatMonths,
+  suggestRepeats, statusOf, endOf, timesLeft, nthOn, resumeFrom, entriesOf, gapStats, settleDue, priceSteps, repeatMonths, usualAmount,
 } from '../lib/plan';
 import { tagKeysOf } from '../lib/tags';
 import { useTags } from '../lib/useTags';
@@ -169,14 +169,14 @@ export default function Recurring() {
   // ---- The set-up sheet: a new repeat, one found in the entries, or a saved one.
   const [sheet, setSheet] = useState(null);
   const setDraft = (fn) => setSheet((s) => (s ? { ...s, draft: typeof fn === 'function' ? fn(s.draft) : fn } : s));
-  const blank = (type = 'expense') => ({ type, description: '', category: catsFor(type)[0]?.name || categories[0]?.name || 'Other', amount: '', walletId: '', frequency: 'monthly', everyDays: '28', dayRule: 'same', nextDue: '', howLong: 'open', endsOn: '', times: '12', reminder: type !== 'income' });
+  const blank = (type = 'expense') => ({ type, description: '', category: catsFor(type)[0]?.name || categories[0]?.name || 'Other', amount: '', walletId: '', frequency: 'monthly', everyDays: '28', dayRule: 'same', nextDue: '', howLong: 'open', endsOn: '', times: '12', reminder: type !== 'income', varies: false });
   const openNew = (type) => { setError(''); setSheet({ mode: 'new', draft: blank(type) }); };
   const hasWallet = (id) => id != null && id !== '' && (wallets || []).some((w) => w && sameId(w.id, id));
   const openFound = (s) => {
     setError('');
     setSheet({
       mode: 'suggest', key: s.key, sourceId: s.sourceId, found: s,
-      draft: { type: s.kind === 'income' ? 'income' : 'expense', description: s.description, category: s.category || catsFor(s.kind)[0]?.name || 'Other', amount: String(s.amount), walletId: hasWallet(s.walletId) ? String(s.walletId) : '', frequency: s.f.id, everyDays: String(s.f.days || 28), dayRule: s.dayRule || 'same', nextDue: dayKey(s.next), howLong: 'open', endsOn: '', times: '12', reminder: s.kind !== 'income' },
+      draft: { type: s.kind === 'income' ? 'income' : 'expense', description: s.description, category: s.category || catsFor(s.kind)[0]?.name || 'Other', amount: String(s.amount), walletId: hasWallet(s.walletId) ? String(s.walletId) : '', frequency: s.f.id, everyDays: String(s.f.days || 28), dayRule: s.dayRule || 'same', nextDue: dayKey(s.next), howLong: 'open', endsOn: '', times: '12', reminder: s.kind !== 'income', varies: !!s.changes },
     });
   };
   const openEdit = (r, choice) => {
@@ -185,7 +185,7 @@ export default function Recurring() {
     const learnt = gapStats((history[r.id] || []).map((x) => x.date));
     setSheet({
       mode: 'edit', id: r.id, item: r,
-      draft: { type: kindOf(r), description: r.description || '', category: r.category || catsFor(kindOf(r))[0]?.name || 'Other', amount: r.amount != null ? String(r.amount) : '', walletId: hasWallet(r.walletId) ? String(r.walletId) : '', frequency: choice || freqFor(r).id, everyDays: String(daysOf(r) || (learnt && learnt.average) || 28), dayRule: ruleOf(r), nextDue: r.due ? dayKey(r.due) : '', howLong: r.endsOn ? 'until' : 'open', endsOn: isDayString(r.endsOn) ? r.endsOn : '', times: '12', reminder: !!r.reminder },
+      draft: { type: kindOf(r), description: r.description || '', category: r.category || catsFor(kindOf(r))[0]?.name || 'Other', amount: r.amount != null ? String(r.amount) : '', walletId: hasWallet(r.walletId) ? String(r.walletId) : '', frequency: choice || freqFor(r).id, everyDays: String(daysOf(r) || (learnt && learnt.average) || 28), dayRule: ruleOf(r), nextDue: r.due ? dayKey(r.due) : '', howLong: r.endsOn ? 'until' : 'open', endsOn: isDayString(r.endsOn) ? r.endsOn : '', times: '12', reminder: !!r.reminder , varies: !!r.varies },
     });
   };
 
@@ -332,6 +332,8 @@ export default function Recurring() {
 
   // The amount it has been lately, after a price change.
   const takeAmount = (r, amount) => run(r, { amount }, `${r.description} is ${m(amount)} now`, `It was ${m(r.amount)}`, { amount: r.amount ?? null });
+  // A bill whose amount changes with use: counted at about its usual amount.
+  const markVaries = (r, amount) => run(r, { varies: true, amount }, `${r.description} changes each time`, `Counted at about ${m(amount)}, the average of its last ${word(r) === 'due' ? 'bills' : 'payments'}`, { varies: r.varies ?? null, amount: r.amount ?? null });
   // An entry that was counted for it but isn't it.
   const notThis = (r, entries) => {
     const ids = entries.map((t) => String(t.id)).filter(Boolean);
@@ -476,7 +478,7 @@ export default function Recurring() {
     ].filter(Boolean);
     return (
       <article key={r.id} id={`rep-${r.id}`} aria-label={r.description} style={{ position: 'relative', overflow: 'hidden', borderRadius: 24, background: live ? '#FFFFFF' : '#F7FAF9', border: `1px solid ${open ? '#BCD6D0' : '#E1ECE9'}`, boxShadow: open ? '0 20px 32px -28px rgba(5,46,41,.6)' : 'none', transition: 'border-color .3s ease, box-shadow .3s ease' }}>
-        <button type="button" aria-expanded={open} aria-controls={`rep-${r.id}-more`} onClick={() => toggle(r.id)} aria-label={`${r.description}, ${income ? '+' : ''}${m(r.amount)}, ${when.text}. ${open ? 'Hide' : 'Show'} actions`}
+        <button type="button" aria-expanded={open} aria-controls={`rep-${r.id}-more`} onClick={() => toggle(r.id)} aria-label={`${r.description}, ${r.varies ? 'about ' : ''}${income ? '+' : ''}${m(r.amount)}, ${when.text}. ${open ? 'Hide' : 'Show'} actions`}
           style={{ width: '100%', minHeight: 72, padding: '12px 12px 12px 10px', display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', background: 'transparent', color: 'inherit' }}>
           <DueRing pct={pct} tone={when.tone} live={live} on={ringOn}>
             <span className="sp-ic" style={{ width: 38, height: 38, fontSize: 17, background: look.tint, color: look.ink, filter: live ? 'none' : 'grayscale(.7)', opacity: live ? 1 : 0.7 }}>{look.emoji || <Ico d={look.d} size={17} />}</span>
@@ -486,7 +488,7 @@ export default function Recurring() {
             <span style={{ fontSize: 12, color: '#526663', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub}</span>
           </span>
           <span style={{ flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-            <strong className="sp-money" style={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', color: !live ? '#526663' : income ? '#0B7A5C' : '#0A1F1C' }}>{income ? '+' : ''}{ms(r.amount)}</strong>
+            <strong className="sp-money" style={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', color: !live ? '#526663' : income ? '#0B7A5C' : '#0A1F1C' }}>{r.varies ? '≈ ' : ''}{income ? '+' : ''}{ms(r.amount)}</strong>
             <span style={{ fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', color: when.fg }}>{when.text}</span>
           </span>
           <Ico d={P.down} size={12} stroke={2.6} style={{ flex: 'none', color: '#7D928E', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .35s var(--sp-out)' }} />
@@ -537,7 +539,7 @@ export default function Recurring() {
               </button>
             )}
             <div style={{ display: 'grid', gridTemplateColumns: `repeat(${tools.length}, minmax(0, 1fr))`, gap: 6 }}>{tools}</div>
-            {histFor === r.id && <RepeatHistory r={r} seen={seen} m={m} ms={ms} today={today} onLearn={learn} working={working} onAmount={takeAmount} onNotThis={notThis} />}
+            {histFor === r.id && <RepeatHistory r={r} seen={seen} m={m} ms={ms} today={today} onLearn={learn} working={working} onAmount={takeAmount} onNotThis={notThis} onVaries={markVaries} />}
           </div>
         )}
         {confirm === r.id && (
@@ -709,14 +711,14 @@ export default function Recurring() {
                       const status = statusOfItem(it);
                       return (
                         <div role="listitem" key={it.id}>
-                          <button type="button" onClick={() => reveal(it.id)} aria-label={`${it.name}, ${status}, ${money(it.total, currency)}. Show it`}
+                          <button type="button" onClick={() => reveal(it.id)} aria-label={`${it.name}, ${status}, ${it.due > 0 && it.r.varies ? 'about ' : ''}${money(it.total, currency)}. Show it`}
                             style={{ width: '100%', minHeight: 44, padding: '6px', borderRadius: 12, display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', background: 'transparent' }}>
                             <span aria-hidden="true" style={{ flex: 'none', width: 10, height: 10, borderRadius: 3, background: it.paid > 0 ? c : hatch(c, 0.16), boxShadow: it.paid > 0 ? 'none' : `inset 0 0 0 1px ${c}` }} />
                             <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
                               <span style={{ fontSize: 13, fontWeight: 600, color: '#0A1F1C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.name}</span>
                               <span style={{ fontSize: 11.5, color: it.late ? '#B23C17' : '#526663', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{status}</span>
                             </span>
-                            <strong className="sp-money" style={{ fontSize: 13, color: '#0A1F1C', whiteSpace: 'nowrap' }}>{ms(it.total)}</strong>
+                            <strong className="sp-money" style={{ fontSize: 13, color: '#0A1F1C', whiteSpace: 'nowrap' }}>{it.due > 0 && it.r.varies ? '≈ ' : ''}{ms(it.total)}</strong>
                           </button>
                         </div>
                       );
@@ -942,17 +944,18 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
       everyDays: custom ? f.days : null, gapRule: custom && f.average ? 'average' : null,
       dayRule: rule === 'same' ? null : rule, payDay: rule === 'working-day-before' ? base.getDate() : null,
       walletId: d.walletId ? String(d.walletId) : null, endsOn,
+      varies: d.varies ? true : null,
     });
   };
   const title = mode === 'edit' ? `Edit ${d.description || 'repeat'}` : mode === 'suggest' ? `Set up ${found.description}` : 'New repeat';
   const moved = picked && first.getTime() !== startOfDay(picked).getTime();
   return (
-    <Sheet title={title} sub={mode === 'suggest' ? `Found in your entries · seen ${found.count} times` : undefined} label={title} onClose={onClose}>
+    <Sheet title={title} sub={mode === 'suggest' ? `Found in your entries · seen ${found.count} times${found.changes ? ` · ${m(found.low)} to ${m(found.high)}` : ''}` : undefined} label={title} onClose={onClose}>
       <form onSubmit={submit} aria-label={title} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <Seg label="Kind" value={d.type} onChange={setType} options={[{ id: 'expense', label: 'Spending' }, { id: 'income', label: 'Income' }]} />
         <label className="sp-field">Name<input className="sp-input" type="text" maxLength={60} placeholder={income ? 'Salary, rent received' : 'Netflix, rent, gym'} value={d.description} onChange={(e) => setDraft({ ...d, description: e.target.value })} /></label>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
-          <label className="sp-field">Amount<input className="sp-input" type="text" inputMode="decimal" placeholder="649" value={d.amount} onChange={(e) => setDraft({ ...d, amount: clean(e.target.value) })} /></label>
+          <label className="sp-field">{d.varies ? 'Usual amount' : 'Amount'}<input className="sp-input" type="text" inputMode="decimal" placeholder="649" value={d.amount} onChange={(e) => setDraft({ ...d, amount: clean(e.target.value) })} /></label>
           <label className="sp-field">Category
             <select className="sp-input" value={d.category} onChange={(e) => setDraft({ ...d, category: e.target.value })}>
               {!cats.some((c) => c.name === d.category) && d.category && <option value={d.category}>{d.category}</option>}
@@ -960,6 +963,13 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
             </select>
           </label>
         </div>
+        <label style={{ minHeight: 44, display: 'flex', alignItems: 'flex-start', gap: 12, fontSize: 14, fontWeight: 500, cursor: 'pointer', marginTop: -6 }}>
+          <input type="checkbox" checked={!!d.varies} onChange={(e) => setDraft({ ...d, varies: e.target.checked })} style={{ flex: 'none', width: 22, height: 22, marginTop: 1, accentColor: '#0F766E' }} />
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            The amount changes each time
+            <span className="sp-help" style={{ fontWeight: 400 }}>Like an electricity or water bill read from a meter. It's counted at about this amount, and its history shows the range.</span>
+          </span>
+        </label>
         {(wallets || []).length > 0 && (
           <label className="sp-field">{income ? 'Comes into' : 'Paid from'}
             <select className="sp-input" value={d.walletId} onChange={(e) => setDraft({ ...d, walletId: e.target.value })}>
@@ -1054,7 +1064,7 @@ function RepeatSheet({ sheet, setDraft, onClose, onSave, busy, error, cats, cats
 
 // Every time a repeat was paid or received, on a chart by date with the gaps
 // between, the next dates it is expected on, and the list of them.
-function RepeatHistory({ r, seen, m, ms, today, onLearn, working, onAmount, onNotThis }) {
+function RepeatHistory({ r, seen, m, ms, today, onLearn, working, onAmount, onNotThis, onVaries }) {
   const [all, setAll] = useState(false);
   const income = kindOf(r) === 'income';
   const verb = income ? 'Received' : 'Paid';
@@ -1087,6 +1097,14 @@ function RepeatHistory({ r, seen, m, ms, today, onLearn, working, onAmount, onNo
   const lastStep = price.steps.length ? price.steps[price.steps.length - 1] : null;
   const saved = Number(r.amount) || 0;
   const offNow = price.now && saved && Math.abs(price.now - saved) > Math.max(1, saved * 0.02) && seen.length >= 2;
+  // An amount that moves with use (a meter-read bill): its range and usual
+  // amount, in place of price changes.
+  const usual = usualAmount(seen);
+  const offUsual = !!(r.varies && usual && saved && Math.abs(usual.average - saved) > Math.max(1, saved * 0.03));
+  // A price change is a step with steady amounts before it; amounts that
+  // already swung before the latest one move with use.
+  const before = seen.slice(-6, -1).map((x) => x.amount).filter((a) => a > 0);
+  const moves = !r.varies && usual && usual.count >= 4 && usual.high / Math.max(1, usual.low) > 1.3 && before.length >= 3 && Math.max(...before) / Math.max(1, Math.min(...before)) > 1.15;
   const list = all ? rows : rows.slice(0, 5);
   return (
     <div className="sp-rise" aria-label={`${r.description} history`} style={{ marginTop: 2, padding: 14, borderRadius: 20, background: '#F7FAF9', border: '1px solid #E4EEEB', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1121,7 +1139,29 @@ function RepeatHistory({ r, seen, m, ms, today, onLearn, working, onAmount, onNo
             </div>
           )}
           {!tip && f.average && <span style={{ fontSize: 12, color: '#526663' }}>The gap is learnt from these entries each time you mark it {income ? 'received' : 'paid'}.</span>}
-          {(lastStep || offNow) && (
+          {r.varies && usual && (
+            <div role="note" aria-label="Amount changes each time" style={{ padding: '10px 12px', borderRadius: 14, background: '#E2F5F0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <span style={{ flex: '1 1 180px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 12, lineHeight: 1.45, color: '#0B4F45', fontWeight: 500 }}>
+                  Changes each time. Your last {usual.count}: {m(usual.low)} to {m(usual.high)}, about <strong className="sp-money">{m(usual.average)}</strong>. {offUsual ? `This repeat still counts ${m(saved)}.` : 'That is what this repeat counts.'}
+                </span>
+                <span aria-hidden="true" style={{ position: 'relative', height: 8, borderRadius: 4, background: '#C9E9E0' }}>
+                  {[...seen].slice(-6).map((x, i) => <span key={i} style={{ position: 'absolute', top: 0, width: 8, height: 8, borderRadius: 4, background: '#0D9488', opacity: 0.55, left: `calc(${usual.high > usual.low ? ((x.amount - usual.low) / (usual.high - usual.low)) * 100 : 50}% - 4px)` }} />)}
+                  <span style={{ position: 'absolute', top: -3, width: 3, height: 14, borderRadius: 2, background: '#0A1F1C', left: `calc(${usual.high > usual.low ? ((usual.average - usual.low) / (usual.high - usual.low)) * 100 : 50}% - 1.5px)` }} />
+                </span>
+              </span>
+              {offUsual && <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={working} onClick={() => onAmount(r, usual.average)} style={{ height: 38 }}>Use {m(usual.average)}</button>}
+            </div>
+          )}
+          {moves && (
+            <div style={{ padding: '10px 12px', borderRadius: 14, background: '#E2F5F0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <span style={{ flex: '1 1 180px', fontSize: 12, lineHeight: 1.45, color: '#0B4F45', fontWeight: 500 }}>
+                The amount changes each time: {m(usual.low)} to {m(usual.high)} over your last {usual.count}. If it's read from a meter (electricity, water), count it at about {m(usual.average)}.
+              </span>
+              <button type="button" className="sp-btn sp-btn-dark sp-btn-sm" disabled={working} onClick={() => onVaries(r, usual.average)} style={{ height: 38 }}>It changes each time</button>
+            </div>
+          )}
+          {!r.varies && !moves && (lastStep || offNow) && (
             <div style={{ padding: '10px 12px', borderRadius: 14, background: '#FDF0D5', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
               <span style={{ flex: '1 1 180px', fontSize: 12, lineHeight: 1.45, color: '#6B4A12', fontWeight: 500 }}>
                 {lastStep ? `Price changed: ${m(lastStep.from)} → ${m(lastStep.to)} from ${format(lastStep.date, 'd MMM yyyy')}. ` : ''}

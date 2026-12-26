@@ -211,7 +211,10 @@ export function entriesOf(r, transactions, others = [], opts = {}) {
       const strict = [...refs, ...sides].some((a) => close(amt, a));
       const moved = sides.some((a) => amt >= a * 0.7 && amt <= a * 1.3);
       const sameCat = t.category === r.category;
-      if ((sameCat && strict) || (sameCat && moved && onTime) || (strict && onTime && wordHit)) add(t, true);
+      // A bill whose amount changes with use (a meter reading): on time and
+      // in its usual range is enough.
+      const usual = r.varies && onTime && (sameCat || wordHit) && refs.some((a) => amt >= a * 0.4 && amt <= a * 2.5);
+      if ((sameCat && strict) || (sameCat && moved && onTime) || (strict && onTime && wordHit) || usual) add(t, true);
     });
   return [...byDay.values()].sort((a, b) => a.date - b.date);
 }
@@ -331,6 +334,15 @@ export function occurrencesIn(anchor, f, start, end, r) {
     if (d >= start && d <= end && !out.some((x) => x.getTime() === d.getTime())) out.push(d);
   }
   return out;
+}
+
+// What a bill whose amount changes each time usually comes to, from its
+// last six (or fewer) payments: the range and the average.
+export function usualAmount(seen) {
+  const list = (seen || []).map((x) => Number(x && x.amount) || 0).filter((a) => a > 0).slice(-6);
+  if (list.length < 2) return null;
+  const average = list.reduce((a, v) => a + v, 0) / list.length;
+  return { count: list.length, low: Math.min(...list), high: Math.max(...list), average: Math.round(average), last: list[list.length - 1] };
 }
 
 // Month by month, what the saved repeats took and what they still will: the
@@ -645,9 +657,12 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
     const low = Math.min(...amounts);
     const high = Math.max(...amounts);
     const spread = high / Math.max(1, low);
-    // Two alike could be chance, so they must match closely; more can vary
-    // (an electricity bill), within reason.
-    if (spread > (recent.length >= 3 ? 1.6 : 1.15)) return;
+    // Two alike could be chance, so they must match closely; more can vary.
+    // When the dates keep to a calendar step or a steady gap, it's a bill
+    // even if the amount moves with use (a meter-read electricity bill).
+    const timed = !wanders && !!(fits || steady);
+    const most = recent.length < 3 ? 1.15 : timed ? (recent.length >= 4 ? 3 : 2.2) : 1.6;
+    if (spread > most) return;
     const lastOne = recent[recent.length - 1];
     if (differenceInCalendarDays(now, lastOne.d) > Math.max(mid, f.days || 0) * 1.6 + 3) return;
     const varies = spread > (kind === 'income' ? 1.05 : 1.02);
@@ -661,7 +676,7 @@ export function suggestRepeats({ transactions = [], recurring = [], dismissed = 
       f, next: nextFrom(lastOne.d, f, addDays(startOfDay(now), 1), rule), count: list.length, sourceId: lastOne.t.id,
       walletId: lastOne.t.walletId != null ? String(lastOne.t.walletId) : null,
       seen: recent.map((x) => ({ date: x.d, amount: Number(x.t.amount) || 0 })),
-      low, high, varies, sure: list.length >= 3 && spread <= 1.3 && !wanders, wanders,
+      low, high, varies, changes: spread > 1.3, sure: list.length >= 3 && !wanders && (spread <= 1.3 || (timed && list.length >= 4)), wanders,
       gap: gapStats(recent.map((x) => x.d)),
       ...(dayRule ? { dayRule } : {}),
     });
